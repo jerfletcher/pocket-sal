@@ -73,17 +73,14 @@ window.PocketNeuralRouter = neuralRouter;
 
 window.PocketRouter = {
   async route(userText, allMsgs) {
-    const calls = [];
-    for (const tool of TOOLS) {
-      const arg = tool.match(userText, allMsgs);
-      if (arg !== null && arg !== undefined) calls.push({ id: tool.id, arg });
-    }
     const result = {
-      calls,
+      calls: [],
       fact: extractDurableFact(userText),
       reminder: extractReminder(userText),
-      source: "local",
+      source: "neural",
     };
+
+    // 1. Optional remote sal reflex / clef-flash endpoint (if configured)
     const reflexUrl = await Store.getReflexUrl();
     if (reflexUrl) {
       try {
@@ -105,20 +102,47 @@ window.PocketRouter = {
         // Silent fallback when offline/unreachable
       }
     }
+
+    // 2. Exact structured tools first (reminder / pure math expression)
+    if (!result.calls.length && !result.reminder) {
+      const mathArg = TOOL_MAP.math?.match(userText, allMsgs);
+      if (mathArg) {
+        result.calls.push({ id: "math", arg: mathArg });
+        result.source = "local:math";
+      }
+    }
+
+    // 3. Neural MiniLM router PRIMARY for all open-ended language intents
+    if (!result.calls.length && !result.reminder && neuralRouter.ready) {
+      const decision = await neuralRouter.classify(userText);
+      if (decision && decision.intent !== "chat" && decision.score >= 0.40) {
+        const tool = TOOL_MAP[decision.intent];
+        if (tool) {
+          // Prefer clean argument extraction if available, else tool's neuralQuery fallback
+          const arg = tool.match(userText, allMsgs) ?? tool.neuralQuery?.(userText);
+          if (arg !== null && arg !== undefined) {
+            result.calls.push({ id: tool.id, arg });
+            result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
+          }
+        }
+      } else {
+        result.source = decision ? `neural:chat(${decision.score.toFixed(2)})` : "local";
+      }
+    }
+
+    // 4. Fallback to local tool matchers ONLY when neural router isn't loaded/enabled
+    if (!result.calls.length && !result.reminder && !neuralRouter.ready) {
+      result.source = "local";
+      for (const tool of TOOLS) {
+        if (tool.id === "math") continue;
+        const arg = tool.match(userText, allMsgs);
+        if (arg !== null && arg !== undefined) result.calls.push({ id: tool.id, arg });
+      }
+    }
+
     // Dedupe calls by tool id
     const seen = new Set();
     result.calls = result.calls.filter((c) => c?.id && !seen.has(c.id) && TOOL_MAP[c.id] && seen.add(c.id));
-    if (!result.calls.length && !result.reminder && neuralRouter.ready) {
-      const decision = await neuralRouter.classify(userText);
-      if (decision && decision.score >= 0.47 && decision.intent !== "chat") {
-        const tool = TOOL_MAP[decision.intent];
-        const arg = tool?.neuralQuery?.(userText);
-        if (tool && arg !== null && arg !== undefined) {
-          result.calls.push({ id: tool.id, arg });
-          result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
-        }
-      }
-    }
     return result;
   },
 };
