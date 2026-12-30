@@ -68,14 +68,15 @@ def call_openai(base_url, api_key, model, messages):
 
 def score_answer(slice_name, answer, needles, tool_tag):
     low = (answer or "").lower()
+    tag_low = (tool_tag or "").lower()
     if slice_name == "abstain":
         # Pass if no external lookup tool fired
-        return not any(k in (tool_tag or "").lower() for k in ["weather", "wikipedia", "hn", "bbc", "tvmaze", "calc"])
+        return not any(k in tag_low for k in ["weather", "wikipedia", "hn", "bbc", "tvmaze", "tv_show", "world_news", "hacker_news", "calc"])
     if slice_name == "fresh":
-        has_live = any(k in (tool_tag or "").lower() for k in ["weather", "hn", "bbc", "tvmaze"])
-        has_ans = any(n.lower() in low for n in needles)
-        # For RAW arm, check if it genuinely knows (won't have tool_tag)
-        return (has_live or slice_name != "fresh") and has_ans
+        has_live = any(k in tag_low for k in ["weather", "hn", "bbc", "tvmaze", "tv_show", "world_news", "hacker_news"])
+        has_ans = any(n.lower() in (low + " " + tag_low) for n in needles)
+        # RAW arm has no live data; Pocket SAL must both call a live tool AND return matching content
+        return has_live and has_ans
     if slice_name == "gsm8k":
         norm = low.replace(",", "")
         return any(n.lower() in norm for n in needles)

@@ -57,7 +57,7 @@ const neuralRouter = {
     const out = await this.pipe(text, { pooling: "mean", normalize: true });
     const q = Array.from(out.data);
     let chatScore = -1;
-    let best = { intent: "chat", score: -1 };
+    const raw = [];
     for (const [intent, vecs] of Object.entries(this.protoVecs)) {
       let maxSim = -1;
       for (const v of vecs) {
@@ -66,11 +66,20 @@ const neuralRouter = {
         if (dot > maxSim) maxSim = dot;
       }
       if (intent === "chat") chatScore = maxSim;
-      else if (maxSim > best.score) best = { intent, score: maxSim };
+      else raw.push({ intent, score: maxSim });
     }
-    const margin = best.score - chatScore;
-    if (chatScore >= best.score) return { intent: "chat", score: chatScore, chatScore, margin };
-    return { ...best, chatScore, margin };
+    const scores = raw
+      .map((s) => ({ ...s, margin: s.score - chatScore }))
+      .sort((a, b) => b.score - a.score);
+    const best = scores[0] || { intent: "chat", score: chatScore, margin: 0 };
+    const hits = scores.filter((s) => s.intent !== "math" && s.score >= 0.35 && s.margin >= 0.18);
+    // Avoid spurious wiki overlay when a dedicated live tool already matched unless wiki is clearly stronger
+    const hasLive = hits.some((h) => h.intent !== "wiki_search");
+    const selected = hasLive ? hits.filter((h) => h.intent !== "wiki_search") : hits;
+    if (!selected.length) {
+      return { intent: "chat", score: chatScore, chatScore, margin: best.margin, selected: [], scores };
+    }
+    return { ...selected[0], chatScore, selected, scores };
   },
 };
 window.PocketNeuralRouter = neuralRouter;
@@ -116,18 +125,22 @@ window.PocketRouter = {
       }
     }
 
-    // 3. Neural MiniLM decision engine (margin vs chat — no regex intent fallback)
+    // 3. Neural MiniLM multi-label decision engine (overlays every passing tool vs chat)
     if (!result.calls.length && !result.reminder && neuralRouter.ready) {
       const decision = await neuralRouter.classify(userText);
-      if (decision && decision.intent !== "chat" && decision.score >= 0.35 && decision.margin >= 0.18) {
-        const tool = TOOL_MAP[decision.intent];
-        if (tool) {
-          const arg = tool.neuralQuery?.(userText) ?? tool.match(userText, allMsgs);
-          if (arg !== null && arg !== undefined) {
-            result.calls.push({ id: tool.id, arg });
-            result.source = `neural:${decision.intent}(${decision.score.toFixed(2)},+${decision.margin.toFixed(2)})`;
-          }
+      const picks = decision?.selected || [];
+      const labels = [];
+      for (const pick of picks) {
+        const tool = TOOL_MAP[pick.intent];
+        if (!tool) continue;
+        const arg = tool.neuralQuery?.(userText) ?? tool.match(userText, allMsgs);
+        if (arg !== null && arg !== undefined) {
+          result.calls.push({ id: tool.id, arg });
+          labels.push(`${pick.intent}(${pick.score.toFixed(2)},+${pick.margin.toFixed(2)})`);
         }
+      }
+      if (labels.length) {
+        result.source = `neural:${labels.join("+")}`;
       } else {
         result.source = decision ? `neural:chat(${decision.chatScore.toFixed(2)})` : "router:offline";
       }

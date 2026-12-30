@@ -278,9 +278,11 @@ function extractMathExpr(userText) {
 
 function extractWeatherCity(userText) {
   if (/\bunder\s+the\s+weather\b/i.test(userText)) return "";
-  const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+and\b|\s+or\b|\s+also\b)/i);
+  const m = userText.match(/\b(?:weather|temperature|temp|forecast)\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+in\s+(?:fahrenheit|celsius|f|c)\b|\s+and\b|\s+or\b|\s+also\b)/i);
   if (m) return m[1].trim();
-  if (/\b(weather|forecast|how hot|how cold|raining)\b/i.test(userText)) return "__DEFAULT__";
+  const m2 = userText.match(/\b(?:in|for|at)\s+([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+)?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+in\s+(?:fahrenheit|celsius|f|c)\b|\s+and\b|\s+or\b|\s+also\b)/);
+  if (m2 && !/^(Fahrenheit|Celsius|English|America|Europe|Asia|Hacker|World|News)$/i.test(m2[1])) return m2[1].trim();
+  if (/\b(weather|forecast|temperature|how hot|how cold|raining)\b/i.test(userText)) return "__DEFAULT__";
   return "";
 }
 
@@ -343,12 +345,13 @@ const TOOLS = [
     label: "sky",
     prototypes: [
       "what is the weather forecast today",
+      "what is the current temperature in degrees right now",
       "should I bring an umbrella or jacket outside",
       "is it going to rain or snow later",
       "how hot or cold is it outside right now",
     ],
     match: (t) => extractWeatherCity(t) || null,
-    neuralQuery: () => "__DEFAULT__",
+    neuralQuery: (t) => extractWeatherCity(t) || "__DEFAULT__",
     async run(city) {
       const coords = await Store.getCoords();
       const target = city === "__DEFAULT__"
