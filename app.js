@@ -1,6 +1,6 @@
 import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages } from "./store.js";
 import { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
-import { neuralRouter, webllmAdapter } from "./router.js";
+import { MODELS, MODEL_MAP, neuralRouter, webllmAdapter } from "./router.js";
 import { runBrowserAB, formatABReport } from "./eval_browser.js";
 
 // -----------------------------------------------------------------------
@@ -217,12 +217,26 @@ function renderToolsSettings() {
 }
 renderToolsSettings();
 
+// Render model options directly from MODELS config
+function renderModelSelect() {
+  if (!modelSelect) return;
+  modelSelect.innerHTML = "";
+  for (const m of MODELS) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = `${m.name} · ${m.desc} (${m.size})`;
+    if (m.thinking) opt.dataset.thinking = "1";
+    if (m.default) opt.selected = true;
+    modelSelect.appendChild(opt);
+  }
+}
+renderModelSelect();
+
 const thinkingToggle = $("thinkingToggle");
 const thinkingRow = $("thinkingRow");
 function syncThinkingVisibility() {
   if (!thinkingRow) return;
-  const opt = modelSelect?.options[modelSelect.selectedIndex];
-  const supportsThinking = opt?.dataset?.thinking === "1";
+  const supportsThinking = Boolean(MODEL_MAP[modelSelect?.value]?.thinking);
   thinkingRow.style.display = supportsThinking ? "flex" : "none";
 }
 if (thinkingToggle) {
@@ -407,10 +421,9 @@ function showWelcomeCard() {
   const card = document.createElement("div");
   card.id = "welcomeCard";
   card.className = "welcome-card";
-  const label = modelSelect.options[modelSelect.selectedIndex]?.textContent?.split("·")[0]?.trim() || "model";
-  const sizeHint = modelSelect.value.includes("0.8B") ? "~426 MB"
-    : modelSelect.value.includes("1.2B") ? "~750 MB"
-    : "~1.2 GB";
+  const cfg = MODEL_MAP[modelSelect.value];
+  const label = cfg?.name || "model";
+  const sizeHint = cfg?.size || "";
   card.innerHTML = `
     <div class="avatar">·</div>
     <h2>Pocket SAL</h2>
