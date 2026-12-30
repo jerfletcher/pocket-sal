@@ -116,32 +116,23 @@ window.PocketRouter = {
       }
     }
 
-    // 3. Neural MiniLM router PRIMARY for all open-ended language intents (margin vs chat)
+    // 3. Neural MiniLM decision engine (margin vs chat — no regex intent fallback)
     if (!result.calls.length && !result.reminder && neuralRouter.ready) {
       const decision = await neuralRouter.classify(userText);
       if (decision && decision.intent !== "chat" && decision.score >= 0.35 && decision.margin >= 0.18) {
         const tool = TOOL_MAP[decision.intent];
         if (tool) {
-          // Prefer clean argument extraction if available, else tool's neuralQuery fallback
-          const arg = tool.match(userText, allMsgs) ?? tool.neuralQuery?.(userText);
+          const arg = tool.neuralQuery?.(userText) ?? tool.match(userText, allMsgs);
           if (arg !== null && arg !== undefined) {
             result.calls.push({ id: tool.id, arg });
             result.source = `neural:${decision.intent}(${decision.score.toFixed(2)},+${decision.margin.toFixed(2)})`;
           }
         }
       } else {
-        result.source = decision ? `neural:chat(${decision.chatScore.toFixed(2)})` : "local";
+        result.source = decision ? `neural:chat(${decision.chatScore.toFixed(2)})` : "router:offline";
       }
-    }
-
-    // 4. Fallback to local tool matchers ONLY when neural router isn't loaded/enabled
-    if (!result.calls.length && !result.reminder && !neuralRouter.ready) {
-      result.source = "local";
-      for (const tool of TOOLS) {
-        if (tool.id === "math") continue;
-        const arg = tool.match(userText, allMsgs);
-        if (arg !== null && arg !== undefined) result.calls.push({ id: tool.id, arg });
-      }
+    } else if (!result.calls.length && !result.reminder && !neuralRouter.ready) {
+      result.source = "router:offline";
     }
 
     // Dedupe calls by tool id
