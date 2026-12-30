@@ -126,6 +126,22 @@
     </aside>
   </div>
 
+  <script>
+    window.addEventListener("error", (e) => {
+      const s = document.getElementById("status");
+      if (s && s.textContent === "Offline until loaded") {
+        s.className = "badge err";
+        s.textContent = "Boot err: " + (e.message || "script failed");
+      }
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const s = document.getElementById("status");
+      if (s && s.textContent === "Offline until loaded") {
+        s.className = "badge err";
+        s.textContent = "Boot err: " + (e.reason?.message || String(e.reason || "rejected"));
+      }
+    });
+  </script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

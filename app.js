@@ -262,26 +262,34 @@ async function startApp() {
 }
 
 async function boot() {
-  personaInput.value = await Store.getPersona();
-  $("cityInput").value = await Store.getCity();
-  $("reflexUrlInput").value = await Store.getReflexUrl();
-  const savedModel = await tx("meta", "readonly", (s) => s.get("model_id"));
-  if (savedModel && [...modelSelect.options].some((o) => o.value === savedModel)) {
-    modelSelect.value = savedModel;
+  try {
+    statusEl.textContent = "Opening storage…";
+    personaInput.value = await Store.getPersona();
+    $("cityInput").value = await Store.getCity();
+    $("reflexUrlInput").value = await Store.getReflexUrl();
+    const savedModel = await tx("meta", "readonly", (s) => s.get("model_id"));
+    if (savedModel && [...modelSelect.options].some((o) => o.value === savedModel)) {
+      modelSelect.value = savedModel;
+    }
+    const routerPref = await tx("meta", "readonly", (s) => s.get("neural_router"));
+    $("routerToggle").checked = routerPref !== false;
+    await refreshMemories();
+    await refreshReminders();
+    if ("Notification" in window && Notification.permission === "granted") {
+      $("notifBtn").textContent = "Notifications On";
+      $("notifBtn").disabled = true;
+    }
+    const history = await Store.listMessages();
+    for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
+    neuralRouter.load();
+    checkDueReminders().catch(() => {});
+    startApp();
+  } catch (err) {
+    statusEl.className = "badge err";
+    statusEl.textContent = "Couldn't boot";
+    appendBubble("meta", `Startup error: ${err?.message || err}`);
+    loadBtn.style.display = "inline-block";
   }
-  const routerPref = await tx("meta", "readonly", (s) => s.get("neural_router"));
-  $("routerToggle").checked = routerPref !== false;
-  await refreshMemories();
-  await refreshReminders();
-  if ("Notification" in window && Notification.permission === "granted") {
-    $("notifBtn").textContent = "Notifications On";
-    $("notifBtn").disabled = true;
-  }
-  const history = await Store.listMessages();
-  for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
-  neuralRouter.load();
-  await checkDueReminders();
-  startApp();
 }
 
 loadBtn.onclick = () => startApp();
