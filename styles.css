@@ -282,7 +282,7 @@ aside section {
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
-  padding: 2px 14px 0;
+  padding: 4px 16px 2px;
   background: transparent;
 }
 #activityStrip.active { display: flex; }
@@ -290,21 +290,24 @@ aside section {
   width: auto;
   align-self: flex-start;
   max-width: 100%;
-  min-height: 28px;
-  padding: 4px 4px;
+  min-height: 30px;
+  padding: 4px 0;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
+  gap: 9px;
   border: none;
-  border-radius: 10px;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 14px;
+  font-weight: 400;
   text-align: left;
 }
-#activityHead:hover:not(:disabled) { background: var(--surface-2); }
+#activityHead:hover:not(:disabled),
+#activityHead:focus,
+#activityHead:active { background: transparent; transform: none; }
 .act-dots {
   display: inline-grid;
   grid-template-columns: repeat(2, 4px);

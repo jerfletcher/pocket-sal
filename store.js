@@ -200,8 +200,8 @@ const Store = {
   async listMessages() {
     return tx("messages", "readonly", (s) => s.getAll());
   },
-  async addMessage(role, content, meta = "", sources = []) {
-    return tx("messages", "readwrite", (s) => s.add({ role, content, meta, sources, ts: Date.now() }));
+  async addMessage(role, content, meta = "", sources = [], activity = []) {
+    return tx("messages", "readwrite", (s) => s.add({ role, content, meta, sources, activity, ts: Date.now() }));
   },
   async clearMessages() {
     return tx("messages", "readwrite", (s) => s.clear());

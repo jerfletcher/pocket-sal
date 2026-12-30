@@ -400,7 +400,7 @@ const TOOLS = [
       return {
         meta: `HN${q ? ` · "${q}"` : ""}`,
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `<hn-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</hn-results>`,
+        ctx: `<hn-results>\n${hits.map((h) => `- ${h.title}`).join("\n")}\n</hn-results>`,
       };
     },
   },
@@ -423,7 +423,7 @@ const TOOLS = [
       return {
         meta: "BBC World",
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `<world-news>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</world-news>`,
+        ctx: `<world-news>\n${hits.map((h) => `- ${h.title}`).join("\n")}\n</world-news>`,
       };
     },
   },

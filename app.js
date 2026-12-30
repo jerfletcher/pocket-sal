@@ -871,7 +871,7 @@ $("composer").onsubmit = async (e) => {
           role: "user",
           content:
             ctxBlocks.join("\n\n") +
-            `\nAnswer ONLY the user's latest message ("${userText}") using these exact real results. Keep it to 1-3 short casual sentences, no quotes, and do NOT bring up unrelated earlier topics.`,
+            `\nAnswer "${userText}" directly by naming 1-2 SPECIFIC headlines, titles, or numbers from above. Never give a vague summary like "checking updates".`,
         });
       }
     }
@@ -1007,7 +1007,7 @@ $("composer").onsubmit = async (e) => {
     const outBubble = ensureBubble();
     outBubble.textContent = cleaned || reply;
     renderMetaTag(outBubble, metaStr, searchSources);
-    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources);
+    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources, [...activityLines]);
     if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
     // Run background reflection quietly after reply finishes (every 16 new messages)
