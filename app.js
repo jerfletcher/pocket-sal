@@ -368,8 +368,10 @@ let appStarting = false;
 async function startApp() {
   if (appStarting) return;
   appStarting = true;
+  $("welcomeCard")?.remove();
   loadBtn.style.display = "none";
   sendBtn.disabled = true;
+  neuralRouter.load();
   progressEl.style.display = "block";
   progressEl.textContent = "Stretching and waking up… (first time takes a minute)";
   statusEl.className = "badge";
