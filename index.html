@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
-  <title>Pocket SAL — Local WebGPU Character + Memory + Search</title>
+  <meta name="theme-color" content="#12161f" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <title>Pocket SAL</title>
   <style>
     :root {
       --bg: #0b0d12;
@@ -288,6 +291,15 @@
       </section>
 
       <section>
+        <h2>Reminders &amp; Notifications</h2>
+        <div class="row">
+          <button id="notifBtn" style="flex:1;">Enable Notifications</button>
+        </div>
+        <div id="reminderList" class="mem-list" style="margin-top:8px;"></div>
+        <p class="badge" style="margin:6px 0 0;">Best-effort while tab/app is open; overdue reminders catch up when you reopen.</p>
+      </section>
+
+      <section>
         <h2>Optional Local Reflex Router</h2>
         <input id="reflexUrlInput" type="text" placeholder="LAN URL (blank = local router)" style="width:100%;" />
         <div class="row" style="margin-top:6px;">
@@ -331,7 +343,7 @@
     // 1. IndexedDB "sal-lite" Store (100% client-side)
     // -----------------------------------------------------------------------
     const DB_NAME = "pocket_sal_db";
-    const DB_VER = 1;
+    const DB_VER = 2;
     const DEFAULT_PERSONA =
       "You just woke up inside this person's browser — literally running locally on their device, no cloud, no servers watching, " +
       "and everything you remember stays saved right here on this machine. You don't have a name yet and you're blinking awake " +
@@ -350,6 +362,7 @@
           if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
           if (!db.objectStoreNames.contains("memories")) db.createObjectStore("memories", { keyPath: "id", autoIncrement: true });
           if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id", autoIncrement: true });
+          if (!db.objectStoreNames.contains("reminders")) db.createObjectStore("reminders", { keyPath: "id", autoIncrement: true });
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -414,6 +427,28 @@
       },
       async clearMessages() {
         return tx("messages", "readwrite", (s) => s.clear());
+      },
+      async listReminders() {
+        return tx("reminders", "readonly", (s) => s.getAll());
+      },
+      async addReminder(text, dueAt) {
+        return tx("reminders", "readwrite", (s) => s.add({ text: text.trim(), dueAt, fired: false, ts: Date.now() }));
+      },
+      async markReminderFired(id) {
+        const db = await dbPromise;
+        return new Promise((resolve, reject) => {
+          const t = db.transaction("reminders", "readwrite");
+          const s = t.objectStore("reminders");
+          const g = s.get(id);
+          g.onsuccess = () => {
+            if (g.result) { g.result.fired = true; s.put(g.result); }
+          };
+          t.oncomplete = () => resolve();
+          t.onerror = () => reject(t.error);
+        });
+      },
+      async deleteReminder(id) {
+        return tx("reminders", "readwrite", (s) => s.delete(id));
       },
       async clearMemories() {
         return tx("memories", "readwrite", (s) => s.clear());
@@ -558,6 +593,17 @@
       return prevUser.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
     }
 
+    function extractReminder(userText) {
+      const m = userText.match(/\bremind\s+me\s+in\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\s+(?:to\s+)?(.+)/i);
+      if (!m) return null;
+      const n = parseInt(m[1], 10);
+      const u = m[2].toLowerCase();
+      const mult = u.startsWith("h") ? 3600000 : u.startsWith("m") ? 60000 : 1000;
+      const text = m[3].replace(/[.!?]+$/, "").trim();
+      if (!n || !text) return null;
+      return { text, dueAt: Date.now() + n * mult, label: `${n}${u[0]}` };
+    }
+
     function extractDurableFact(userText) {
       const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i work (?:as|at|in)|i love|i hate|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n]{2,80})/i);
       return m ? m[0].replace(/^remember(?: that)?\s+/i, "").trim() : "";
@@ -568,6 +614,7 @@
         const result = {
           searchQuery: extractLookupQuery(userText, allMsgs),
           fact: extractDurableFact(userText),
+          reminder: extractReminder(userText),
           source: "local",
         };
         const reflexUrl = await Store.getReflexUrl();
@@ -644,6 +691,63 @@
         reflecting = false;
       }
     }
+
+    // -----------------------------------------------------------------------
+    // 3e. Local PWA reminders + best-effort notifications
+    // -----------------------------------------------------------------------
+    let swReg = null;
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").then((r) => { swReg = r; }).catch(() => {});
+    }
+
+    async function showLocalNotif(title, body) {
+      if (!("Notification" in window) || Notification.permission !== "granted") return;
+      try {
+        if (swReg?.showNotification) {
+          await swReg.showNotification(title, { body, icon: "./icon.svg", badge: "./icon.svg" });
+        } else {
+          new Notification(title, { body, icon: "./icon.svg" });
+        }
+      } catch {}
+    }
+
+    async function refreshReminders() {
+      const listEl = $("reminderList");
+      if (!listEl) return;
+      const all = await Store.listReminders();
+      const pending = all.filter((r) => !r.fired).sort((a, b) => a.dueAt - b.dueAt);
+      listEl.innerHTML = "";
+      for (const r of pending) {
+        const row = document.createElement("div");
+        row.className = "mem-item";
+        const mins = Math.max(0, Math.round((r.dueAt - Date.now()) / 60000));
+        const span = document.createElement("span");
+        span.textContent = `⏰ ${r.text} (in ${mins}m)`;
+        const del = document.createElement("button");
+        del.textContent = "×";
+        del.onclick = async () => { await Store.deleteReminder(r.id); refreshReminders(); };
+        row.append(span, del);
+        listEl.appendChild(row);
+      }
+    }
+
+    async function checkDueReminders() {
+      const all = await Store.listReminders();
+      const now = Date.now();
+      let firedAny = false;
+      for (const r of all) {
+        if (!r.fired && r.dueAt <= now) {
+          await Store.markReminderFired(r.id);
+          const msg = `Hey — reminder: ${r.text}`;
+          appendBubble("assistant", msg, "⏰ reminder");
+          await Store.addMessage("assistant", msg, "⏰ reminder");
+          await showLocalNotif("Pocket SAL", r.text);
+          firedAny = true;
+        }
+      }
+      if (firedAny) refreshReminders();
+    }
+    setInterval(checkDueReminders, 10000);
 
     // -----------------------------------------------------------------------
     // 4. Swappable Model Adapter (WebLLM default; swap for Olmicro-1.4B-1.58bit later)
@@ -799,8 +903,14 @@
       $("cityInput").value = await Store.getCity();
       $("reflexUrlInput").value = await Store.getReflexUrl();
       await refreshMemories();
+      await refreshReminders();
+      if ("Notification" in window && Notification.permission === "granted") {
+        $("notifBtn").textContent = "Notifications On";
+        $("notifBtn").disabled = true;
+      }
       const history = await Store.listMessages();
       for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
+      await checkDueReminders();
       startApp();
     }
 
@@ -816,6 +926,20 @@
       weatherCache = { city: "", text: "", ts: 0 };
       const wx = city ? await getWeatherLine() : "";
       appendBubble("meta", city ? (wx ? `Weather set: ${wx}` : `Saved "${city}" (no match yet).`) : "Weather turned off.");
+    };
+    $("notifBtn").onclick = async () => {
+      if (!("Notification" in window)) {
+        appendBubble("meta", "Notifications aren't supported here.");
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm === "granted") {
+        $("notifBtn").textContent = "Notifications On";
+        $("notifBtn").disabled = true;
+        appendBubble("meta", "Notifications enabled.");
+      } else {
+        appendBubble("meta", "Notifications blocked in browser settings.");
+      }
     };
     $("saveReflexBtn").onclick = async () => {
       const u = $("reflexUrlInput").value.trim();
@@ -914,8 +1038,17 @@
       let searchSources = [];
       if (relevant.length) metaNotes.push(`💭 ${relevant.length} mem`);
 
-      // System 1 PocketRouter: deterministic lookup + durable fact check (optional LAN reflex endpoint)
+      // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
       const routed = await window.PocketRouter.route(userText, allMsgs);
+      if (routed.reminder) {
+        await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
+        await refreshReminders();
+        metaNotes.push(`⏰ set (${routed.reminder.label}): ${routed.reminder.text}`);
+        messages.push({
+          role: "user",
+          content: `<reminder-saved>Saved local reminder for ${routed.reminder.label} from now: "${routed.reminder.text}". Acknowledge casually in character.</reminder-saved>`,
+        });
+      }
       if (routed.fact) {
         await Store.addMemory(routed.fact);
         metaNotes.push(`💾 auto: ${routed.fact}`);
