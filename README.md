@@ -6,7 +6,7 @@
 [![WebGPU](https://img.shields.io/badge/runtime-WebGPU%20%2B%20WASM-7c3aed?style=flat-square)](https://webgpu.io/)
 [![Zero Backend](https://img.shields.io/badge/backend-none%20(100%25%20local)-0f172a?style=flat-square)](#)
 
-A **zero-backend, browser-native AI companion PWA** that pairs a small local **WebGPU LLM** (`Qwen3.5-0.8B` by default, plus `LFM2.5-1.2B-Instruct`, `gemma-4-E2B-it`, and `Qwen3.5-2B`) with a separate **23 MB WASM System 0 neural decision router** (`all-MiniLM-L6-v2`), concurrent live CORS tools, deterministic math, and persistent on-device memory.
+A **zero-backend, browser-native AI companion PWA** that pairs a small local **WebGPU LLM** (`Llama-3.2-1B-Instruct` by default, plus `Qwen3.5-0.8B`, `LFM2.5-1.2B-Instruct`, and `gemma-4-E2B-it`) with a separate **23 MB WASM System 0 neural decision router** (`all-MiniLM-L6-v2`), concurrent live CORS tools, deterministic math, and persistent on-device memory.
 
 Everything runs on your device and deploys as a static site via Vite + GitHub Pages. No server, no API keys, no accounts, no telemetry.
 
