@@ -218,12 +218,20 @@ function renderToolsSettings() {
 renderToolsSettings();
 
 const thinkingToggle = $("thinkingToggle");
+const thinkingRow = $("thinkingRow");
+function syncThinkingVisibility() {
+  if (!thinkingRow) return;
+  const opt = modelSelect?.options[modelSelect.selectedIndex];
+  const supportsThinking = opt?.dataset?.thinking === "1";
+  thinkingRow.style.display = supportsThinking ? "flex" : "none";
+}
 if (thinkingToggle) {
   thinkingToggle.checked = localStorage.getItem("pocket_thinking") === "1";
   thinkingToggle.onchange = () => {
     localStorage.setItem("pocket_thinking", thinkingToggle.checked ? "1" : "0");
   };
 }
+syncThinkingVisibility();
 const activityStrip = $("activityStrip");
 
 function setActivity(text) {
@@ -432,6 +440,7 @@ async function boot() {
     if (savedModel && [...modelSelect.options].some((o) => o.value === savedModel)) {
       modelSelect.value = savedModel;
     }
+    syncThinkingVisibility();
     const routerPref = await tx("meta", "readonly", (s) => s.get("neural_router"));
     $("routerToggle").checked = routerPref !== false;
     await refreshMemories();
@@ -475,8 +484,9 @@ $("savePersonaBtn").onclick = async () => {
   appendBubble("meta", "Persona saved locally.");
 };
 modelSelect.onchange = async () => {
+  syncThinkingVisibility();
   await tx("meta", "readwrite", (s) => s.put(modelSelect.value, "model_id"));
-  $("sidebar").classList.remove("open");
+  setDrawerOpen(false);
   startApp();
 };
 $("saveCityBtn").onclick = async () => {
@@ -592,9 +602,14 @@ $("resetAllBtn").onclick = async () => {
   } catch {}
   location.replace(location.pathname + "?reset=" + Date.now());
 };
-$("drawerBtn").onclick = () => $("sidebar").classList.toggle("open");
+function setDrawerOpen(open) {
+  $("sidebar").classList.toggle("open", open);
+  $("drawerBackdrop")?.classList.toggle("open", open);
+}
+$("drawerBtn").onclick = () => setDrawerOpen(!$("sidebar").classList.contains("open"));
+if ($("drawerBackdrop")) $("drawerBackdrop").onclick = () => setDrawerOpen(false);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") $("sidebar").classList.remove("open");
+  if (e.key === "Escape") setDrawerOpen(false);
 });
 $("exportBtn").onclick = async () => {
   const data = await Store.exportAll();
@@ -884,7 +899,6 @@ $("composer").onsubmit = async (e) => {
   } finally {
     setActivity("");
     sendBtn.disabled = false;
-    input.focus();
   }
 };
 

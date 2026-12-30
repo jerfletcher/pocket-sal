@@ -130,6 +130,17 @@ main {
   min-height: 0;
   background: var(--bg);
 }
+#drawerBackdrop {
+  display: none;
+  position: fixed;
+  top: 60px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  background: rgba(0, 0, 0, 0.25);
+}
+#drawerBackdrop.open { display: block; }
 aside {
   display: none;
   position: fixed;
