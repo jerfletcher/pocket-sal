@@ -23,25 +23,37 @@ async function maybeReflect(force = false) {
       : "";
     const transcript = unreflected
       .slice(-16)
-      .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${m.content}`)
+      .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${cleanDisplay(m.content)}`)
+      .filter((line) => line.length > 5)
       .join("\n");
     const raw = await window.PocketAdapter.generate([
       {
         role: "system",
         content:
           "You are quietly journaling genuinely NEW durable memories from this conversation. " +
-          "Output ONLY 0 to 3 short bullet lines (each under 12 words) of lasting facts, names, preferences, shows/topics they or you like, or inside jokes worth remembering. " +
-          "If nothing genuinely new happened, output NONE." +
+          "Output ONLY 0 to 3 short plain-text lines (each under 12 words) of lasting facts, names, preferences, or topics worth remembering. " +
+          "No tags, no brackets, no XML. If nothing genuinely new happened, output NONE." +
           existingBlock,
       },
       { role: "user", content: transcript },
     ]);
     let added = 0;
     const saved = [];
-    if (!/^\s*NONE\s*$/i.test(raw)) {
-      for (const line of raw.split("\n")) {
-        const clean = line.replace(/^[-*•\d.)\s]+/, "").trim();
-        if (clean.length >= 4 && clean.length <= 120 && !/^NONE$/i.test(clean)) {
+    const cleanedRaw = cleanDisplay(raw);
+    if (cleanedRaw && !/^\s*NONE\s*$/i.test(cleanedRaw)) {
+      for (const line of cleanedRaw.split("\n")) {
+        const clean = line
+          .replace(/^[-*•\d.)\s]+/, "")
+          .replace(/\[\[[^\]]*\]\]/g, "")
+          .replace(/<[^>]*>/g, "")
+          .trim();
+        if (
+          clean.length >= 6 &&
+          clean.length <= 100 &&
+          !/^NONE$/i.test(clean) &&
+          !/[<>[\]]/.test(clean) &&
+          !/\b(think|wiktionary|disambiguation)\b/i.test(clean)
+        ) {
           await Store.addMemory(clean);
           saved.push(clean);
           added++;
@@ -72,14 +84,15 @@ async function maybeExplore(seedText) {
   exploring = true;
   try {
     const query = seedText
-      .replace(/\b(likes?|loves?|wants?|prefers?|enjoys?|user|they|name is|lives in|favorite|show|watching|about|their|my)\b/gi, " ")
+      .replace(/<[^>]*>|\[\[[^\]]*\]\]/g, " ")
+      .replace(/\b(likes?|loves?|wants?|prefers?|enjoys?|user|they|name is|lives in|favorite|show|watching|about|their|my|think|remember|stories?|weather|drizzle)\b/gi, " ")
       .replace(/[^\w\s'-]/g, " ")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 48);
-    if (query.length < 3) return;
+    if (query.length < 4) return;
     const hits = await wikiSearch(query, 1);
-    if (!hits.length) return;
+    if (!hits.length || /disambiguation|wiktionary/i.test(hits[0].title + " " + hits[0].snippet)) return;
     const spark = `Read about ${hits[0].title}: ${hits[0].snippet.slice(0, 90)}`;
     await Store.addMemory(spark);
     await refreshMemories();
@@ -292,8 +305,12 @@ async function refreshMemories() {
   }
 }
 
+let appStarting = false;
 async function startApp() {
+  if (appStarting) return;
+  appStarting = true;
   loadBtn.style.display = "none";
+  sendBtn.disabled = true;
   progressEl.style.display = "block";
   progressEl.textContent = "Stretching and waking up… (first time takes a minute)";
   statusEl.className = "badge";
@@ -308,33 +325,37 @@ async function startApp() {
     progressEl.style.display = "none";
     statusEl.className = "badge ok";
     statusEl.textContent = "Here";
-    sendBtn.disabled = false;
     const existing = await Store.listMessages();
     if (!existing.length) {
       const persona = await Store.getPersona();
-      const wakeBubble = appendBubble("assistant", "…");
+      const wakeBubble = appendBubble("assistant", "");
+      setTyping(wakeBubble);
       const opening = await window.PocketAdapter.generate(
         [
           { role: "system", content: persona },
-          { role: "user", content: "(Say a casual, short, witty first text like a friend just saying hey. 1–2 sentences, no quotation marks, no AI/robot clichés.)" },
+          { role: "user", content: "(Say a casual, short, dry-witted 1-sentence hello like a friend just texting hey. Plain text only, no quotes, no tags.)" },
         ],
         {
           onToken: (_, full) => {
-            wakeBubble.textContent = full.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").replace(/^["“]+|["”]+$/g, "").trim();
+            const txt = cleanDisplay(full);
+            if (txt) wakeBubble.textContent = txt;
+            else setTyping(wakeBubble);
             messagesEl.scrollTop = messagesEl.scrollHeight;
           },
         }
       );
-      const cleanOpen = opening.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").replace(/^["“]+|["”]+$/g, "").trim();
-      wakeBubble.textContent = cleanOpen || "Hey, I'm finally up. What kind of day are we having?";
+      wakeBubble.textContent = cleanDisplay(opening) || "Hey, I'm finally up. What kind of day are we having?";
       await Store.addMessage("assistant", wakeBubble.textContent, "");
     }
+    sendBtn.disabled = false;
   } catch (err) {
     progressEl.style.display = "none";
     statusEl.className = "badge err";
     statusEl.textContent = "Couldn't wake up";
     appendBubble("meta", err.message);
     loadBtn.style.display = "inline-block";
+  } finally {
+    appStarting = false;
   }
 }
 
@@ -600,7 +621,9 @@ function cleanDisplay(text) {
   return (text || "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/<think>[\s\S]*$/gi, "")
-    .replace(/\[\[(?:REMEMBER|NAME|PERSONA|SEARCH|CALC):\s*[^\]]+\]\]/gi, "")
+    .replace(/<\/?think>/gi, "")
+    .replace(/\[\[[\s\S]*?\]\]/g, "")
+    .replace(/\[\[[^\]]*$/g, "")
     .replace(/^["“\s]+|["”\s]+$/g, "")
     .trim();
 }
