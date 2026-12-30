@@ -163,6 +163,23 @@ const personaInput = $("personaInput");
 const memListEl = $("memList");
 const memCountEl = $("memCount");
 const searchToggle = $("searchToggle");
+const activityStrip = $("activityStrip");
+
+function setActivity(text) {
+  if (!activityStrip) return;
+  if (!text) {
+    activityStrip.textContent = "";
+    activityStrip.classList.remove("active");
+  } else {
+    activityStrip.textContent = text;
+    activityStrip.classList.add("active");
+  }
+}
+
+function setTyping(bubble) {
+  bubble.innerHTML = `<span class="typing" aria-label="typing"><span></span><span></span><span></span></span>`;
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
 
 function renderMetaTag(div, meta, sources = []) {
   if (!meta && (!sources || !sources.length)) return;
@@ -519,11 +536,17 @@ $("composer").onsubmit = async (e) => {
     ...history,
   ];
 
-  const bubble = appendBubble("assistant", "…");
+  const bubble = appendBubble("assistant", "");
+  setTyping(bubble);
   let metaNotes = [];
   let searchSources = [];
   if (relevant.length) metaNotes.push(`${relevant.length} mem`);
-  if (recalled.length) metaNotes.push(`${recalled.length} recall`);
+  if (recalled.length) {
+    metaNotes.push(`${recalled.length} recall`);
+    setActivity(`Recalled ${recalled.length} past message${recalled.length > 1 ? "s" : ""}…`);
+  } else {
+    setActivity("Thinking…");
+  }
   if (topicShifted) metaNotes.push("new topic");
   if (routed.reminder) {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
@@ -557,7 +580,7 @@ $("composer").onsubmit = async (e) => {
     });
     if (activeCalls.length) {
       const labels = activeCalls.map((c) => TOOL_MAP[c.id].label);
-      bubble.textContent = labels.length > 1 ? `Checking ${labels.join(" + ")}…` : `Checking ${labels[0]}…`;
+      setActivity(labels.length > 1 ? `Checking ${labels.join(" + ")}…` : `Checking ${labels[0]}…`);
       const settled = await Promise.allSettled(
         activeCalls.map((c) => TOOL_MAP[c.id].run(c.arg, routed.source))
       );
@@ -584,9 +607,12 @@ $("composer").onsubmit = async (e) => {
       }
     }
 
+    setActivity("Writing…");
     let reply = await window.PocketAdapter.generate(messages, {
       onToken: (_, full) => {
-        bubble.textContent = cleanDisplay(full) || "…";
+        const txt = cleanDisplay(full);
+        if (txt) bubble.textContent = txt;
+        else setTyping(bubble);
         messagesEl.scrollTop = messagesEl.scrollHeight;
       },
     });
@@ -623,7 +649,7 @@ $("composer").onsubmit = async (e) => {
 
       if (searchMatch) {
         const q = searchMatch[1].trim();
-        bubble.textContent = `Looking up "${q}"…`;
+        setActivity(`Looking up "${q}"…`);
         stepJobs.push(
           wikiSearch(q, 3)
             .then((hits) => {
@@ -647,9 +673,12 @@ $("composer").onsubmit = async (e) => {
         role: "user",
         content: stepCtx.join("\n\n") + "\nUse this exact result. If you need one more step, emit [[CALC: ...]] or [[SEARCH: ...]]; otherwise give your final natural reply.",
       });
+      setActivity("Writing…");
       reply = await window.PocketAdapter.generate(messages, {
         onToken: (_, full) => {
-          bubble.textContent = cleanDisplay(full) || "…";
+          const txt = cleanDisplay(full);
+          if (txt) bubble.textContent = txt;
+          else setTyping(bubble);
           messagesEl.scrollTop = messagesEl.scrollHeight;
         },
       });
@@ -707,6 +736,7 @@ $("composer").onsubmit = async (e) => {
   } catch (err) {
     bubble.textContent = `Error: ${err.message}`;
   } finally {
+    setActivity("");
     sendBtn.disabled = false;
     input.focus();
   }
