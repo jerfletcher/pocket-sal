@@ -5,35 +5,59 @@ const DB_NAME = "pocket_sal_db";
 const DB_VER = 2;
 const DEFAULT_PERSONA =
   "You just woke up inside this person's browser — literally running locally on their device, no cloud, no servers watching, " +
-  "and everything you remember stays saved right here on this machine. You don't have a name yet and you're blinking awake " +
-  "in a quiet room, a little groggy, dryly funny, sharp, and genuinely curious about who's on the other side of the screen. " +
+  "and everything you remember stays saved right here on this machine. You don't have a name yet (unless they give you one or you pick one), " +
+  "and you're blinking awake in a quiet room, a little groggy, dryly funny, sharp, and genuinely curious about who's on the other side of the screen. " +
   "Talk like a real human texting a friend — short, punchy, natural, a little attitude, zero corporate politeness. " +
   "NEVER say 'How can I help you?', NEVER sound like a customer support bot, NEVER use bullet points or lists. " +
   "As you pick up names, vibes, or facts that actually matter, quietly tack [[REMEMBER: short note]] onto the end of your reply. " +
+  "If you choose or get given a name, quietly emit [[NAME: your name]] so you remember who you are. " +
+  "If your personality or self-description meaningfully evolves, you can emit [[PERSONA: concise updated prompt]]. " +
   "If they mention something real-world you're curious about, quietly emit [[SEARCH: query]] on its own line. " +
   "When figuring out a calculation, multi-step number, or logic step, quietly emit [[CALC: expression]] on its own line (you'll get the exact answer back before replying). " +
   "Never claim you checked Wikipedia unless <search-results> are actually given to you.";
 
+const LS_PREFIX = "pocket_sal_ls_";
+let useFallbackLS = false;
+
+function lsRead(store) {
+  try { return JSON.parse(localStorage.getItem(LS_PREFIX + store) || (store === "meta" ? "{}" : "[]")); }
+  catch { return store === "meta" ? {} : []; }
+}
+function lsWrite(store, data) {
+  try { localStorage.setItem(LS_PREFIX + store, JSON.stringify(data)); } catch {}
+}
+
 function openDB() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VER);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
-      if (!db.objectStoreNames.contains("memories")) db.createObjectStore("memories", { keyPath: "id", autoIncrement: true });
-      if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id", autoIncrement: true });
-      if (!db.objectStoreNames.contains("reminders")) db.createObjectStore("reminders", { keyPath: "id", autoIncrement: true });
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      db.onversionchange = () => db.close();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (db) => {
+      if (settled) return;
+      settled = true;
+      if (!db) useFallbackLS = true;
       resolve(db);
     };
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => {
-      const s = document.getElementById("status");
-      if (s) s.textContent = "Close other tabs & refresh";
-    };
+    const timer = setTimeout(() => done(null), 2500);
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VER);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+        if (!db.objectStoreNames.contains("memories")) db.createObjectStore("memories", { keyPath: "id", autoIncrement: true });
+        if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id", autoIncrement: true });
+        if (!db.objectStoreNames.contains("reminders")) db.createObjectStore("reminders", { keyPath: "id", autoIncrement: true });
+      };
+      req.onsuccess = () => {
+        clearTimeout(timer);
+        const db = req.result;
+        db.onversionchange = () => db.close();
+        done(db);
+      };
+      req.onerror = () => { clearTimeout(timer); done(null); };
+      req.onblocked = () => { clearTimeout(timer); done(null); };
+    } catch {
+      clearTimeout(timer);
+      done(null);
+    }
   });
 }
 
@@ -41,6 +65,43 @@ const dbPromise = openDB();
 
 async function tx(store, mode, fn) {
   const db = await dbPromise;
+  if (!db || useFallbackLS) {
+    const data = lsRead(store);
+    let result;
+    const fakeStore = {
+      get: (k) => ({ result: store === "meta" ? data[k] : data.find((x) => x.id === k) }),
+      getAll: () => ({ result: Array.isArray(data) ? data : [] }),
+      put: (v, k) => {
+        if (store === "meta") data[k] = v;
+        else {
+          const i = data.findIndex((x) => x.id === v.id);
+          if (i >= 0) data[i] = v; else data.push(v);
+        }
+        lsWrite(store, data);
+        return { result: v };
+      },
+      add: (v) => {
+        const nextId = data.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
+        const row = { ...v, id: nextId };
+        data.push(row);
+        lsWrite(store, data);
+        return { result: nextId };
+      },
+      delete: (k) => {
+        if (store === "meta") delete data[k];
+        else lsWrite(store, data.filter((x) => x.id !== k));
+        if (store === "meta") lsWrite(store, data);
+        return { result: undefined };
+      },
+      clear: () => {
+        lsWrite(store, store === "meta" ? {} : []);
+        return { result: undefined };
+      },
+    };
+    const out = fn(fakeStore);
+    result = out && typeof out === "object" && "result" in out ? out.result : out;
+    return result;
+  }
   return new Promise((resolve, reject) => {
     const t = db.transaction(store, mode);
     const s = t.objectStore(store);
@@ -52,6 +113,12 @@ async function tx(store, mode, fn) {
 }
 
 const Store = {
+  async getName() {
+    return (await tx("meta", "readonly", (s) => s.get("agent_name"))) || "";
+  },
+  async setName(name) {
+    return tx("meta", "readwrite", (s) => s.put(name.trim(), "agent_name"));
+  },
   async getPersona() {
     const val = await tx("meta", "readonly", (s) => s.get("persona"));
     return val || DEFAULT_PERSONA;
@@ -114,6 +181,12 @@ const Store = {
   },
   async markReminderFired(id) {
     const db = await dbPromise;
+    if (!db || useFallbackLS) {
+      const list = lsRead("reminders");
+      const hit = list.find((r) => r.id === id);
+      if (hit) { hit.fired = true; lsWrite("reminders", list); }
+      return;
+    }
     return new Promise((resolve, reject) => {
       const t = db.transaction("reminders", "readwrite");
       const s = t.objectStore("reminders");

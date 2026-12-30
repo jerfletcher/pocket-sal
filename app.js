@@ -284,6 +284,8 @@ if (personaInput && !personaInput.value) personaInput.value = DEFAULT_PERSONA;
 async function boot() {
   try {
     statusEl.textContent = "Opening storage…";
+    const savedName = await Store.getName();
+    if (savedName && $("brandTitle")) $("brandTitle").textContent = savedName;
     personaInput.value = await Store.getPersona();
     $("cityInput").value = await Store.getCity();
     $("reflexUrlInput").value = await Store.getReflexUrl();
@@ -406,28 +408,37 @@ $("clearMemBtn").onclick = async () => {
   await refreshMemories();
   appendBubble("meta", "Memory cleared.");
 };
+const withTimeout = (p, ms = 1500) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
 $("resetAllBtn").onclick = async () => {
   $("resetAllBtn").disabled = true;
   $("resetAllBtn").textContent = "Clearing…";
-  try { await Store.resetAll(); } catch {}
-  try { indexedDB.deleteDatabase("pocket_sal_db"); } catch {}
+  try { await withTimeout(Store.resetAll(), 1500); } catch {}
+  try {
+    await withTimeout(new Promise((res) => {
+      const req = indexedDB.deleteDatabase("pocket_sal_db");
+      req.onsuccess = req.onerror = req.onblocked = () => res();
+    }), 1500);
+  } catch {}
   try {
     if ("caches" in window) {
-      const keys = await caches.keys();
-      await Promise.allSettled(keys.map((k) => caches.delete(k)));
+      const keys = await withTimeout(caches.keys(), 1500);
+      if (Array.isArray(keys)) await withTimeout(Promise.allSettled(keys.map((k) => caches.delete(k))), 1500);
     }
   } catch {}
   try {
     if ("serviceWorker" in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.allSettled(regs.map((r) => r.unregister()));
+      const regs = await withTimeout(navigator.serviceWorker.getRegistrations(), 1000);
+      if (Array.isArray(regs)) await withTimeout(Promise.allSettled(regs.map((r) => r.unregister())), 1000);
     }
   } catch {}
-  localStorage.removeItem("pocket_theme");
+  try {
+    for (const k of Object.keys(localStorage)) {
+      if (k.startsWith("pocket_sal_ls_") || k === "pocket_theme") localStorage.removeItem(k);
+    }
+  } catch {}
   location.replace(location.pathname + "?reset=" + Date.now());
 };
 $("drawerBtn").onclick = () => $("sidebar").classList.toggle("open");
-$("closeDrawerBtn").onclick = () => $("sidebar").classList.remove("open");
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") $("sidebar").classList.remove("open");
 });
@@ -619,7 +630,31 @@ $("composer").onsubmit = async (e) => {
       });
     }
 
-    // Handle [[REMEMBER: fact]] saves into IndexedDB
+    // Handle [[NAME: ...]], [[PERSONA: ...]], and [[REMEMBER: fact]] saves
+    const nameMatch = reply.match(/\[\[NAME:\s*([^\]]+)\]\]/i);
+    if (nameMatch) {
+      const newName = nameMatch[1].trim().slice(0, 40);
+      if (newName) {
+        await Store.setName(newName);
+        if ($("brandTitle")) $("brandTitle").textContent = newName;
+        const curPersona = await Store.getPersona();
+        const updated = curPersona.includes("You don't have a name yet")
+          ? curPersona.replace(/You don't have a name yet[^.]*\./i, `Your name is ${newName}.`)
+          : `Your name is ${newName}.\n` + curPersona;
+        await Store.setPersona(updated);
+        personaInput.value = updated;
+        metaNotes.push(`Named: ${newName}`);
+      }
+    }
+    const personaMatch = reply.match(/\[\[PERSONA:\s*([^\]]+)\]\]/i);
+    if (personaMatch) {
+      const newPersona = personaMatch[1].trim();
+      if (newPersona.length >= 20) {
+        await Store.setPersona(newPersona);
+        personaInput.value = newPersona;
+        metaNotes.push("Updated self-prompt");
+      }
+    }
     const rememberMatches = [...reply.matchAll(/\[\[REMEMBER:\s*([^\]]+)\]\]/gi)];
     for (const rm of rememberMatches) {
       const fact = rm[1].trim();
@@ -630,6 +665,8 @@ $("composer").onsubmit = async (e) => {
     }
     const cleaned = reply
       .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
+      .replace(/\[\[NAME:\s*[^\]]+\]\]/gi, "")
+      .replace(/\[\[PERSONA:\s*[^\]]+\]\]/gi, "")
       .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
       .replace(/\[\[CALC:\s*[^\]]+\]\]/gi, "")
       .trim();
