@@ -18,6 +18,7 @@ export const CONFIG = {
   maxRecallSnippetChars: 220,// Character cap per recalled <past-chat> snippet
   memoryMergeOverlap: 0.7,   // Token Jaccard overlap at which a new memory updates an existing one instead of duplicating
   maxToolSteps: 2,           // Hard cap on extra bounded [[CALC:]] / [[SEARCH:]] follow-up rounds
+  enableToolTags: false,     // Inject [[CALC:]] / [[SEARCH:]] DSL instructions in Turn 0 system prompt (off for 1B models)
   reflectEvery: 16,          // New messages between automatic background reflection/journaling runs
 
   // --- Inference defaults (System 1) ---

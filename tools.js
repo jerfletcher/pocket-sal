@@ -555,4 +555,24 @@ const TOOL_MAP = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
 window.PocketTools = TOOLS;
 
 
-export { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, weatherLookup, wikiSearch, safeCalc, extractDurableFact, extractReminder, resetWeatherCache };
+// Dynamically build the Turn 0 tool/grounding block from enabled TOOLS (kept separate from user persona).
+function buildToolBlock(isEnabledFn) {
+  const active = TOOLS.filter((t) => (isEnabledFn ? isEnabledFn(t.id) : true));
+  const lines = [
+    "Answer the user's latest message directly using only real facts given in the conversation.",
+    "Clickable source links appear automatically below your reply when tools run — never claim there is no article or link.",
+    "If you only saw a headline or short summary, say so honestly instead of inventing details.",
+  ];
+  if (active.length) {
+    lines.unshift(`Active tools (handled automatically before you reply): ${active.map((t) => t.title || t.label).join(", ")}.`);
+  }
+  if (CONFIG.enableToolTags && (!isEnabledFn || isEnabledFn("math") || isEnabledFn("wiki_search"))) {
+    const tags = [];
+    if (!isEnabledFn || isEnabledFn("math")) tags.push("[[CALC: expression]] for exact math");
+    if (!isEnabledFn || isEnabledFn("wiki_search")) tags.push("[[SEARCH: query]] for a factual lookup");
+    if (tags.length) lines.push(`Optional multi-step tools: emit ${tags.join(" or ")} on its own line.`);
+  }
+  return "\n\n" + lines.join("\n");
+}
+
+export { TOOLS, TOOL_MAP, buildNowBlock, buildToolBlock, getWeatherLine, weatherLookup, wikiSearch, safeCalc, extractDurableFact, extractReminder, resetWeatherCache };

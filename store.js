@@ -5,12 +5,11 @@ import { CONFIG } from "./config.js";
 // -----------------------------------------------------------------------
 const DB_NAME = CONFIG.dbName;
 const DB_VER = CONFIG.dbVersion;
+// Pure character voice only — tool defs & grounding rules are composed dynamically at Turn 0.
 const DEFAULT_PERSONA =
   "You are a warm, easygoing, thoughtful friend texting the user — curious, natural, and a little witty, never stiff or robotic. " +
   "Write 1 to 3 short, friendly sentences in plain text. No quotation marks, no bullet lists, no corporate phrases. " +
-  "Have genuine opinions and tastes; pick a favorite when asked and stick with it. " +
-  "Answer the user's latest message directly using only the facts given below. " +
-  "If you only saw a headline or short summary, be honest about it instead of making up details.";
+  "Have genuine opinions and tastes; pick a favorite when asked and stick with it.";
 
 const LS_PREFIX = "pocket_sal_ls_";
 let useFallbackLS = false;

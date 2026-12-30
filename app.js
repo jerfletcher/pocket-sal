@@ -1,6 +1,6 @@
 import { CONFIG } from "./config.js";
 import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages, formatWhen } from "./store.js";
-import { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
+import { TOOLS, TOOL_MAP, buildNowBlock, buildToolBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { MODELS, MODEL_MAP, neuralRouter, webllmAdapter } from "./router.js";
 import { runBrowserAB, formatABReport } from "./eval_browser.js";
 
@@ -780,6 +780,7 @@ $("composer").onsubmit = async (e) => {
       : m.content,
   }));
 
+  const toolBlock = buildToolBlock(isToolEnabled);
   const nowBlock = await buildNowBlock(prevMsg?.ts);
   const memBlock = relevant.length
     ? "\n\nRemembered facts:\n" + relevant.map((m) => `- ${m.text}`).join("\n")
@@ -793,7 +794,7 @@ $("composer").onsubmit = async (e) => {
     : "";
 
   const messages = [
-    { role: "system", content: persona + nowBlock + memBlock + recallBlock },
+    { role: "system", content: persona + toolBlock + nowBlock + memBlock + recallBlock },
     ...history,
   ];
   const mergeIntoLastUser = (extra) => {
