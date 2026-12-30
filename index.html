@@ -189,6 +189,14 @@
       </section>
 
       <section>
+        <h2>Optional Weather (City)</h2>
+        <div class="row">
+          <input id="cityInput" type="text" placeholder="e.g. Seattle (blank = off)" />
+          <button id="saveCityBtn">Save</button>
+        </div>
+      </section>
+
+      <section>
         <h2>Data (100% On-Device)</h2>
         <div class="row">
           <button id="exportBtn" style="flex:1;">Export JSON</button>
@@ -254,6 +262,12 @@
       },
       async setPersona(text) {
         return tx("meta", "readwrite", (s) => s.put(text, "persona"));
+      },
+      async getCity() {
+        return (await tx("meta", "readonly", (s) => s.get("city"))) || "";
+      },
+      async setCity(city) {
+        return tx("meta", "readwrite", (s) => s.put(city.trim(), "city"));
       },
       async listMemories() {
         return tx("memories", "readonly", (s) => s.getAll());
@@ -335,6 +349,61 @@
         snippet: h.snippet.replace(/<[^>]+>/g, ""),
         url: `https://en.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}`,
       }));
+    }
+
+    // -----------------------------------------------------------------------
+    // 3b. Subtle ambient context: local time, elapsed gap, optional Open-Meteo weather
+    // -----------------------------------------------------------------------
+    let weatherCache = { city: "", text: "", ts: 0 };
+    const WMO = {
+      0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
+      45: "foggy", 48: "foggy", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+      61: "light rain", 63: "rain", 65: "heavy rain", 71: "light snow", 73: "snow",
+      75: "heavy snow", 80: "rain showers", 81: "rain showers", 95: "thunderstorms",
+    };
+
+    async function getWeatherLine() {
+      const city = await Store.getCity();
+      if (!city) return "";
+      if (weatherCache.city === city && Date.now() - weatherCache.ts < 30 * 60 * 1000) {
+        return weatherCache.text;
+      }
+      try {
+        const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(city)}`);
+        const geo = await geoRes.json();
+        const hit = geo?.results?.[0];
+        if (!hit) return "";
+        const wRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,weather_code&temperature_unit=fahrenheit`);
+        const w = await wRes.json();
+        const temp = Math.round(w?.current?.temperature_2m);
+        const cond = WMO[w?.current?.weather_code] || "mild";
+        const text = Number.isFinite(temp) ? `${hit.name}: ${temp}°F, ${cond}` : "";
+        weatherCache = { city, text, ts: Date.now() };
+        return text;
+      } catch {
+        return "";
+      }
+    }
+
+    function formatGap(prevTs) {
+      if (!prevTs) return "just woke up";
+      const mins = Math.round((Date.now() - prevTs) / 60000);
+      if (mins < 5) return "just now";
+      if (mins < 60) return `${mins} minutes since last message`;
+      const hrs = Math.round(mins / 60);
+      if (hrs < 36) return `${hrs} hour${hrs === 1 ? "" : "s"} since last message`;
+      const days = Math.round(hrs / 24);
+      return `${days} days since last message`;
+    }
+
+    async function buildNowBlock(lastTs) {
+      const nowStr = new Date().toLocaleString(undefined, {
+        weekday: "short", month: "short", day: "numeric", year: "numeric",
+        hour: "numeric", minute: "2-digit",
+      });
+      const gap = formatGap(lastTs);
+      const wx = await getWeatherLine();
+      return `\n\n<now>\ntime: ${nowStr}\ngap: ${gap}${wx ? `\nweather: ${wx}` : ""}\n</now>`;
     }
 
     // -----------------------------------------------------------------------
@@ -425,6 +494,7 @@
 
     async function boot() {
       personaInput.value = await Store.getPersona();
+      $("cityInput").value = await Store.getCity();
       await refreshMemories();
       const history = await Store.listMessages();
       if (!history.length) {
@@ -480,6 +550,13 @@
       await Store.setPersona(personaInput.value.trim() || DEFAULT_PERSONA);
       appendBubble("meta", "Persona saved locally.");
     };
+    $("saveCityBtn").onclick = async () => {
+      const city = $("cityInput").value.trim();
+      await Store.setCity(city);
+      weatherCache = { city: "", text: "", ts: 0 };
+      const wx = city ? await getWeatherLine() : "";
+      appendBubble("meta", city ? (wx ? `Weather set: ${wx}` : `Saved "${city}" (no match yet).`) : "Weather turned off.");
+    };
     $("addMemBtn").onclick = async () => {
       const val = $("newMemInput").value;
       if (!val.trim()) return;
@@ -529,13 +606,16 @@
       const persona = await Store.getPersona();
       const allMems = await Store.listMemories();
       const relevant = topMemories(userText, allMems, 5);
-      const history = (await Store.listMessages()).slice(-8);
+      const allMsgs = await Store.listMessages();
+      const prevMsg = allMsgs.length >= 2 ? allMsgs[allMsgs.length - 2] : null;
+      const history = allMsgs.slice(-8);
 
+      const nowBlock = await buildNowBlock(prevMsg?.ts);
       const memBlock = relevant.length
         ? "\n\n<local-memory>\n" + relevant.map((m) => `- ${m.text}`).join("\n") + "\n</local-memory>"
         : "";
       const messages = [
-        { role: "system", content: persona + memBlock },
+        { role: "system", content: persona + nowBlock + memBlock },
         ...history.map((m) => ({ role: m.role, content: m.content })),
       ];
 
