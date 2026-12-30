@@ -884,7 +884,7 @@
         await Store.setLastReflectedId(maxId);
         if (added > 0) {
           await refreshMemories();
-          appendBubble("meta", `🪞 Reflected · saved ${added} ${added === 1 ? "memory" : "memories"}`);
+          appendBubble("meta", `Noted · ${added} saved`);
         }
         return added;
       } catch {
@@ -924,7 +924,7 @@
         row.className = "mem-item";
         const mins = Math.max(0, Math.round((r.dueAt - Date.now()) / 60000));
         const span = document.createElement("span");
-        span.textContent = `⏰ ${r.text} (in ${mins}m)`;
+        span.textContent = `${r.text} · in ${mins}m`;
         const del = document.createElement("button");
         del.textContent = "×";
         del.onclick = async () => { await Store.deleteReminder(r.id); refreshReminders(); };
@@ -941,8 +941,8 @@
         if (!r.fired && r.dueAt <= now) {
           await Store.markReminderFired(r.id);
           const msg = `Hey — reminder: ${r.text}`;
-          appendBubble("assistant", msg, "⏰ reminder");
-          await Store.addMessage("assistant", msg, "⏰ reminder");
+          appendBubble("assistant", msg, "Reminder");
+          await Store.addMessage("assistant", msg, "Reminder");
           await showLocalNotif("Pocket SAL", r.text);
           firedAny = true;
         }
@@ -1250,84 +1250,84 @@
       const bubble = appendBubble("assistant", "…");
       let metaNotes = [];
       let searchSources = [];
-      if (relevant.length) metaNotes.push(`💭 ${relevant.length} mem`);
+      if (relevant.length) metaNotes.push(`${relevant.length} mem`);
 
       // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
       const routed = await window.PocketRouter.route(userText, allMsgs);
       if (routed.reminder) {
         await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
         await refreshReminders();
-        metaNotes.push(`⏰ set (${routed.reminder.label}): ${routed.reminder.text}`);
+        metaNotes.push(`Reminder (${routed.reminder.label})`);
         messages.push({
           role: "user",
           content: `<reminder-saved>Saved local reminder for ${routed.reminder.label} from now: "${routed.reminder.text}". Acknowledge casually in character.</reminder-saved>`,
         });
       }
       if (routed.source?.startsWith("neural:")) {
-        metaNotes.push(`🧠 ${routed.source}`);
+        metaNotes.push(routed.source.replace("neural:", "Routed · "));
       }
       if (routed.fact) {
         await Store.addMemory(routed.fact);
-        metaNotes.push(`💾 auto: ${routed.fact}`);
+        metaNotes.push(`Saved: ${routed.fact}`);
       }
 
       try {
         if (routed.weatherCity) {
           const city = routed.weatherCity === "__DEFAULT__" ? await Store.getCity() : routed.weatherCity;
           if (city) {
-            bubble.textContent = `⛅ Checking weather in "${city}"…`;
+            bubble.textContent = `Checking weather in ${city}…`;
             try {
               const w = await weatherLookup(city);
               if (w) {
                 searchSources.push({ title: w.title, url: w.url });
-                metaNotes.push(`⛅ weather: ${city}`);
+                metaNotes.push(`Weather · ${city}`);
                 messages.push({ role: "user", content: `<weather-data>\n${w.snippet}\n</weather-data>\nMention this naturally in your reply.` });
               }
             } catch (we) {
-              metaNotes.push(`weather err: ${we.message}`);
+              metaNotes.push(`Weather err: ${we.message}`);
             }
           }
         }
 
         if (routed.hnQuery !== null) {
-          bubble.textContent = routed.hnQuery ? `📰 Checking HN for "${routed.hnQuery}"…` : `📰 Checking Hacker News…`;
+          bubble.textContent = routed.hnQuery ? `Checking HN for "${routed.hnQuery}"…` : `Checking Hacker News…`;
           try {
             const hits = await hnSearch(routed.hnQuery, 3);
             if (hits.length) {
               searchSources.push(...hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })));
-              metaNotes.push(`📰 hacker news${routed.hnQuery ? `: "${routed.hnQuery}"` : ""}`);
+              metaNotes.push(`HN${routed.hnQuery ? ` · "${routed.hnQuery}"` : ""}`);
               const ctx = hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n");
               messages.push({ role: "user", content: `<hn-results>\n${ctx}\n</hn-results>\nTalk about these naturally and concisely.` });
             }
           } catch (he) {
-            metaNotes.push(`hn err: ${he.message}`);
+            metaNotes.push(`HN err: ${he.message}`);
           }
         }
 
         if (routed.tvQuery) {
-          bubble.textContent = `📺 Looking up show "${routed.tvQuery}"…`;
+          bubble.textContent = `Looking up "${routed.tvQuery}"…`;
           try {
             const hits = await tvSearch(routed.tvQuery, 3);
             if (hits.length) {
               searchSources.push(...hits.map((h) => ({ title: h.title, url: h.url })));
-              metaNotes.push(`📺 tvmaze: "${routed.tvQuery}"`);
+              metaNotes.push(`TVMaze · "${routed.tvQuery}"`);
               const ctx = hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n");
               messages.push({ role: "user", content: `<tv-results>\n${ctx}\n</tv-results>\nTalk about this show naturally like a friend (feel free to form an opinion!).` });
             }
           } catch (te) {
-            metaNotes.push(`tv err: ${te.message}`);
+            metaNotes.push(`TV err: ${te.message}`);
           }
         }
 
         if (searchToggle.checked && routed.searchQuery) {
           const preQ = routed.searchQuery;
           if (preQ) {
-            bubble.textContent = `🔍 Looking up "${preQ}"…`;
+            bubble.textContent = `Looking up "${preQ}"…`;
             try {
               const hits = await wikiSearch(preQ, 3);
               if (hits.length) {
                 searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
-                metaNotes.push(`🔍 ${routed.source === "reflex" ? "reflex+" : ""}wiki: "${preQ}"`);
+                metaNotes.push(`${routed.source === "reflex" ? "Reflex · " : ""}Wikipedia · "${preQ}"`);
                 const ctx = hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n");
                 messages.push({ role: "user", content: `<search-results query="${preQ}">\n${ctx}\n</search-results>\nUse these real results naturally in your reply.` });
               }
@@ -1348,11 +1348,11 @@
         const searchMatch = searchToggle.checked && !searchSources.length && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
         if (searchMatch) {
           const q = searchMatch[1].trim();
-          bubble.textContent = `🔍 Looking up "${q}"…`;
+          bubble.textContent = `Looking up "${q}"…`;
           try {
             const hits = await wikiSearch(q, 3);
             searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
-            metaNotes.push(`🔍 wiki search: "${q}"`);
+            metaNotes.push(`Wikipedia · "${q}"`);
             const ctx = hits.length
               ? hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")
               : "No results found.";
@@ -1375,7 +1375,7 @@
           const fact = rm[1].trim();
           if (fact) {
             await Store.addMemory(fact);
-            metaNotes.push(`💾 saved: ${fact}`);
+            metaNotes.push(`Saved: ${fact}`);
           }
         }
         const cleaned = reply
