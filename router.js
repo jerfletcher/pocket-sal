@@ -155,12 +155,18 @@ window.PocketRouter = {
       }
     }
 
-    // 2. Exact structured tools first (reminder / pure math expression)
+    // 2. Exact structured tools first (reminder / pure math expression / explicit URL)
     if (!result.calls.length && !result.reminder) {
       const mathArg = TOOL_MAP.math?.match(userText, allMsgs);
       if (mathArg) {
         result.calls.push({ id: "math", arg: mathArg });
         result.source = "local:math";
+      } else {
+        const urlArg = TOOL_MAP.link_reader?.match(userText, allMsgs);
+        if (urlArg) {
+          result.calls.push({ id: "link_reader", arg: urlArg });
+          result.source = "local:link_reader";
+        }
       }
     }
 

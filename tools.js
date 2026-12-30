@@ -331,6 +331,34 @@ function extractTVQuery(userText) {
 //     Add a new source by appending ONE object to TOOLS.
 //     PocketRouter, MiniLM prototypes, and Promise.allSettled all read it.
 // -----------------------------------------------------------------------
+async function fetchPageExcerpt(url, maxChars = 1200) {
+  if (!/^https?:\/\//i.test(url || "")) return null;
+  const res = await fetch(`https://r.jina.ai/${url}`, {
+    signal: AbortSignal.timeout(Math.max(6000, CONFIG.fetchTimeoutMs)),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const raw = await res.text();
+  const clean = raw
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^(?:Title|URL Source|Published Time|Markdown Content):.*$/gm, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!clean) return null;
+  return sanitizeCtx(clean.slice(0, maxChars));
+}
+
+function extractUrl(userText, allMsgs) {
+  const explicit = (userText || "").match(/https?:\/\/[^\s<>)"']+/i);
+  if (explicit) return explicit[0].replace(/[.,!?;:]+$/, "");
+  if (/\b(tell me more|read (?:it|that|the article|this)|summarize (?:it|that|this)|what(?:'s| is) (?:in|on) (?:the |that )?(?:article|link|page|story)|more detail|open (?:it|that))\b/i.test(userText || "")) {
+    const prev = [...(allMsgs || [])].slice(0, -1).reverse().find((m) => m.role === "assistant" && Array.isArray(m.sources) && m.sources.length);
+    return prev?.sources?.[0]?.url || null;
+  }
+  return null;
+}
+
 const TOOLS = [
   {
     id: "math",
@@ -404,7 +432,7 @@ const TOOLS = [
       return {
         meta: `HN${q ? ` · "${q}"` : ""}`,
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `Top Hacker News stories right now:\n${hits.map((h) => `- ${h.title}`).join("\n")}`,
+        ctx: `Top Hacker News stories right now (clickable links are attached below your reply — never say there's no article):\n${hits.map((h) => `- ${h.title}`).join("\n")}`,
       };
     },
   },
@@ -427,7 +455,7 @@ const TOOLS = [
       return {
         meta: "BBC World",
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `Latest BBC World headlines:\n${hits.map((h) => `- ${h.snippet.slice(0, 140)}`).join("\n")}`,
+        ctx: `Latest BBC World headlines (clickable links are attached below your reply — never say there's no article):\n${hits.map((h) => `- ${h.snippet.slice(0, 140)}`).join("\n")}`,
       };
     },
   },
@@ -457,6 +485,31 @@ const TOOLS = [
         meta: `TVMaze · "${q}"`,
         sources: hits.map((h) => ({ title: h.title, url: h.url })),
         ctx: `TV shows matching "${q}":\n${hits.map((h) => `- ${h.snippet.slice(0, 160)}`).join("\n")}`,
+      };
+    },
+  },
+  {
+    id: "link_reader",
+    label: "that link",
+    title: "Link Reader",
+    desc: "Reads any URL or recent source via Jina",
+    prototypes: [
+      "read this link or webpage and summarize it",
+      "tell me more about that article or story",
+      "what does the page at this URL say",
+      "open that link and give me the details",
+    ],
+    match: (t, msgs) => extractUrl(t, msgs),
+    neuralQuery: (t, msgs) => extractUrl(t, msgs),
+    async run(url) {
+      const text = await fetchPageExcerpt(url, 1200);
+      if (!text) return null;
+      let host = "link";
+      try { host = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+      return {
+        meta: `Read · ${host}`,
+        sources: [{ title: host, url }],
+        ctx: `Excerpt from ${host}:\n${text}`,
       };
     },
   },
