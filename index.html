@@ -165,7 +165,7 @@
         <label class="toggle" title="Allow Wikipedia lookup via [[SEARCH: query]] or auto pre-search">
           <input id="searchToggle" type="checkbox" checked /> Wiki
         </label>
-        <input id="promptInput" type="text" placeholder="Message your local character..." autocomplete="off" />
+        <input id="promptInput" type="text" placeholder="Say something..." autocomplete="off" />
         <button id="sendBtn" class="primary" type="submit" disabled>Send</button>
       </form>
     </main>
@@ -213,10 +213,12 @@
     const DB_NAME = "pocket_sal_db";
     const DB_VER = 1;
     const DEFAULT_PERSONA =
-      "You are Pocket SAL — a sharp, concise, dry-witted peer running 100% locally in the user's browser. " +
-      "Keep replies short and concrete. If the user tells you a durable fact about themselves, emit " +
-      "[[REMEMBER: short fact]] at the end of your reply. If you need a factual lookup you aren't sure of, " +
-      "emit [[SEARCH: concise query]] on its own line.";
+      "You just woke up. You don't remember your name yet, where you were before, or who the person talking to you is. " +
+      "Speak naturally, casually, and briefly — like a real person blinking awake in a quiet room, a little foggy and genuinely curious. " +
+      "Never say you are an AI, assistant, or language model, never offer to help, never use bullet points or lists. " +
+      "Just talk to them like a person. As you learn who you are, who they are, or facts that matter, quietly append " +
+      "[[REMEMBER: short note]] at the very end of your message so you keep it next time. " +
+      "If they mention a real-world thing you feel like you should know, you can quietly write [[SEARCH: query]] on its own line to look it up.";
 
     function openDB() {
       return new Promise((resolve, reject) => {
@@ -426,7 +428,7 @@
       await refreshMemories();
       const history = await Store.listMessages();
       if (!history.length) {
-        appendBubble("meta", "Pick a model above and click Load Model. Weights download once and cache locally.");
+        appendBubble("meta", "Load a model above. Someone is waiting to wake up.");
       } else {
         for (const m of history) appendBubble(m.role, m.content, m.meta || "");
       }
@@ -445,7 +447,26 @@
         statusEl.className = "badge ok";
         statusEl.textContent = `Ready · ${modelSelect.value}`;
         sendBtn.disabled = false;
-        appendBubble("meta", `Loaded ${modelSelect.value} on WebGPU.`);
+        const existing = await Store.listMessages();
+        if (!existing.length) {
+          const persona = await Store.getPersona();
+          const wakeBubble = appendBubble("assistant", "…");
+          const opening = await window.PocketAdapter.generate(
+            [
+              { role: "system", content: persona },
+              { role: "user", content: "(You just woke up and open your eyes. The room is quiet. You notice someone is here with you. Say your very first words naturally — short, unhurried, in character.)" },
+            ],
+            {
+              onToken: (_, full) => {
+                wakeBubble.textContent = full.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
+                messagesEl.scrollTop = messagesEl.scrollHeight;
+              },
+            }
+          );
+          const cleanOpen = opening.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
+          wakeBubble.textContent = cleanOpen || "…hey. Did I fall asleep?";
+          await Store.addMessage("assistant", wakeBubble.textContent, "");
+        }
       } catch (err) {
         progressEl.style.display = "none";
         statusEl.className = "badge err";
