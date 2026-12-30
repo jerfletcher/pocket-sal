@@ -310,6 +310,47 @@ if ($("themeBtn")) {
 // Fill default persona synchronously so the box is never blank even while storage opens
 if (personaInput && !personaInput.value) personaInput.value = DEFAULT_PERSONA;
 
+async function isModelCached(modelId) {
+  try {
+    if (!("caches" in window)) return false;
+    const names = await caches.keys();
+    for (const name of names) {
+      if (!/webllm/i.test(name)) continue;
+      const cache = await caches.open(name);
+      const reqs = await cache.keys();
+      if (reqs.some((r) => r.url.includes(modelId))) return true;
+    }
+  } catch {}
+  return false;
+}
+
+function showWelcomeCard() {
+  const existing = $("welcomeCard");
+  if (existing) return;
+  const card = document.createElement("div");
+  card.id = "welcomeCard";
+  card.className = "welcome-card";
+  const label = modelSelect.options[modelSelect.selectedIndex]?.textContent?.split("·")[0]?.trim() || "model";
+  const sizeHint = modelSelect.value.includes("0.8B") ? "~426 MB"
+    : modelSelect.value.includes("1.2B") ? "~750 MB"
+    : "~1.2 GB";
+  card.innerHTML = `
+    <div class="avatar">·</div>
+    <h2>Pocket SAL</h2>
+    <p>Runs 100% locally in your browser — no cloud, no accounts. Download <strong>${label}</strong> (${sizeHint}) once to start chatting.</p>
+    <button id="bigLoadBtn" class="primary">Download &amp; Start</button>
+    <span class="badge">You can switch models or clear storage anytime in ⋯</span>
+  `;
+  messagesEl.appendChild(card);
+  $("bigLoadBtn").onclick = () => {
+    card.remove();
+    neuralRouter.load();
+    startApp();
+  };
+  statusEl.className = "badge";
+  statusEl.textContent = "Ready to download";
+}
+
 async function boot() {
   try {
     statusEl.textContent = "Opening storage…";
@@ -332,9 +373,20 @@ async function boot() {
     }
     const history = await Store.listMessages();
     for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
-    neuralRouter.load();
     checkDueReminders().catch(() => {});
-    startApp();
+
+    const cached = await isModelCached(modelSelect.value);
+    if (cached) {
+      neuralRouter.load();
+      startApp();
+    } else if (!history.length) {
+      showWelcomeCard();
+    } else {
+      loadBtn.textContent = "Load model";
+      loadBtn.style.display = "inline-flex";
+      statusEl.className = "badge";
+      statusEl.textContent = "Tap Load to start";
+    }
   } catch (err) {
     statusEl.className = "badge err";
     statusEl.textContent = "Couldn't boot";
@@ -343,7 +395,11 @@ async function boot() {
   }
 }
 
-loadBtn.onclick = () => startApp();
+loadBtn.onclick = () => {
+  $("welcomeCard")?.remove();
+  neuralRouter.load();
+  startApp();
+};
 
 $("savePersonaBtn").onclick = async () => {
   await Store.setPersona(personaInput.value.trim() || DEFAULT_PERSONA);

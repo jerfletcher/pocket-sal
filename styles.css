@@ -173,6 +173,31 @@ aside section {
   width: 100%;
   margin: 0 auto;
 }
+.welcome-card {
+  margin: auto;
+  max-width: 380px;
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.welcome-card .avatar { width: 56px; height: 56px; font-size: 24px; }
+.welcome-card h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.welcome-card p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); }
+.welcome-card button.primary {
+  width: 100%;
+  min-height: 52px;
+  font-size: 15.5px;
+  font-weight: 600;
+  border-radius: 999px;
+}
 .msg {
   max-width: min(82%, 540px);
   padding: 11px 16px;
