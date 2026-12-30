@@ -819,11 +819,15 @@
         const weatherCity = extractWeatherCity(userText);
         const hnQuery = extractHNQuery(userText);
         const tvQuery = extractTVQuery(userText);
+        // Only suppress wiki when the text is purely one specific tool; allow multi-tool prompts
+        const searchQuery = /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(userText)
+          ? extractLookupQuery(userText, allMsgs)
+          : "";
         const result = {
           weatherCity,
           hnQuery, // null = not triggered; "" = front page; string = search query
           tvQuery,
-          searchQuery: !weatherCity && hnQuery === null && !tvQuery ? extractLookupQuery(userText, allMsgs) : "",
+          searchQuery,
           fact: extractDurableFact(userText),
           reminder: extractReminder(userText),
           source: "local",
@@ -1327,71 +1331,90 @@
       }
 
       try {
+        // Fire all matched tools concurrently in parallel (Promise.allSettled)
+        const toolJobs = [];
+        const activeLabels = [];
+
         if (routed.weatherCity) {
           const savedCoords = await Store.getCoords();
           const city = routed.weatherCity === "__DEFAULT__"
             ? (savedCoords ? "__GPS__" : await Store.getCity())
             : routed.weatherCity;
           if (city) {
-            bubble.textContent = city === "__GPS__" ? "Checking the sky nearby…" : `Checking the sky in ${city}…`;
-            try {
-              const w = await weatherLookup(city);
-              if (w) {
-                searchSources.push({ title: w.title, url: w.url });
-                metaNotes.push(city === "__GPS__" ? "Weather · Nearby" : `Weather · ${city}`);
-                messages.push({ role: "user", content: `<weather-data>\n${w.snippet}\n</weather-data>\nMention this naturally in your reply.` });
-              }
-            } catch (we) {
-              metaNotes.push(`Weather err: ${we.message}`);
-            }
+            activeLabels.push("sky");
+            toolJobs.push(
+              weatherLookup(city)
+                .then((w) => w ? {
+                  meta: city === "__GPS__" ? "Weather · Nearby" : `Weather · ${city}`,
+                  sources: [{ title: w.title, url: w.url }],
+                  ctx: `<weather-data>\n${w.snippet}\n</weather-data>`,
+                } : null)
+                .catch((we) => ({ err: `Weather err: ${we.message}` }))
+            );
           }
         }
 
         if (routed.hnQuery !== null) {
-          bubble.textContent = routed.hnQuery ? `Checking HN for "${routed.hnQuery}"…` : `Checking Hacker News…`;
-          try {
-            const hits = await hnSearch(routed.hnQuery, 3);
-            if (hits.length) {
-              searchSources.push(...hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })));
-              metaNotes.push(`HN${routed.hnQuery ? ` · "${routed.hnQuery}"` : ""}`);
-              const ctx = hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n");
-              messages.push({ role: "user", content: `<hn-results>\n${ctx}\n</hn-results>\nTalk about these naturally and concisely.` });
-            }
-          } catch (he) {
-            metaNotes.push(`HN err: ${he.message}`);
-          }
+          activeLabels.push("news");
+          toolJobs.push(
+            hnSearch(routed.hnQuery, 3)
+              .then((hits) => hits.length ? {
+                meta: `HN${routed.hnQuery ? ` · "${routed.hnQuery}"` : ""}`,
+                sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
+                ctx: `<hn-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</hn-results>`,
+              } : null)
+              .catch((he) => ({ err: `HN err: ${he.message}` }))
+          );
         }
 
         if (routed.tvQuery) {
-          bubble.textContent = `Looking up "${routed.tvQuery}"…`;
-          try {
-            const hits = await tvSearch(routed.tvQuery, 3);
-            if (hits.length) {
-              searchSources.push(...hits.map((h) => ({ title: h.title, url: h.url })));
-              metaNotes.push(`TVMaze · "${routed.tvQuery}"`);
-              const ctx = hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n");
-              messages.push({ role: "user", content: `<tv-results>\n${ctx}\n</tv-results>\nTalk about this show naturally like a friend (feel free to form an opinion!).` });
-            }
-          } catch (te) {
-            metaNotes.push(`TV err: ${te.message}`);
-          }
+          activeLabels.push("show");
+          toolJobs.push(
+            tvSearch(routed.tvQuery, 3)
+              .then((hits) => hits.length ? {
+                meta: `TVMaze · "${routed.tvQuery}"`,
+                sources: hits.map((h) => ({ title: h.title, url: h.url })),
+                ctx: `<tv-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</tv-results>`,
+              } : null)
+              .catch((te) => ({ err: `TV err: ${te.message}` }))
+          );
         }
 
         if (searchToggle.checked && routed.searchQuery) {
           const preQ = routed.searchQuery;
-          if (preQ) {
-            bubble.textContent = `Looking up "${preQ}"…`;
-            try {
-              const hits = await wikiSearch(preQ, 3);
-              if (hits.length) {
-                searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
-                metaNotes.push(`${routed.source === "reflex" ? "Reflex · " : ""}Wikipedia · "${preQ}"`);
-                const ctx = hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n");
-                messages.push({ role: "user", content: `<search-results query="${preQ}">\n${ctx}\n</search-results>\nUse these real results naturally in your reply.` });
-              }
-            } catch (se) {
-              metaNotes.push(`search err: ${se.message}`);
-            }
+          activeLabels.push("wiki");
+          toolJobs.push(
+            wikiSearch(preQ, 3)
+              .then((hits) => hits.length ? {
+                meta: `${routed.source === "reflex" ? "Reflex · " : ""}Wikipedia · "${preQ}"`,
+                sources: hits.map((h) => ({ title: h.title, url: h.url })),
+                ctx: `<search-results query="${preQ}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`,
+              } : null)
+              .catch((se) => ({ err: `search err: ${se.message}` }))
+          );
+        }
+
+        if (toolJobs.length) {
+          bubble.textContent = toolJobs.length > 1
+            ? `Checking ${activeLabels.join(" + ")}…`
+            : activeLabels[0] === "sky" ? "Checking the sky…"
+            : activeLabels[0] === "news" ? "Peeking at tech news…"
+            : "Looking that up…";
+          const settled = await Promise.allSettled(toolJobs);
+          const ctxBlocks = [];
+          for (const s of settled) {
+            const val = s.status === "fulfilled" ? s.value : null;
+            if (!val) continue;
+            if (val.err) { metaNotes.push(val.err); continue; }
+            metaNotes.push(val.meta);
+            searchSources.push(...val.sources);
+            ctxBlocks.push(val.ctx);
+          }
+          if (ctxBlocks.length) {
+            messages.push({
+              role: "user",
+              content: ctxBlocks.join("\n\n") + "\nWeave these real results naturally and concisely into your reply.",
+            });
           }
         }
 
