@@ -89,7 +89,7 @@ Zero overlap with development traces (8 live tool lookups, 6 math, 4 grounding/d
 
 - All personas, memories, chat history, and reminders stay **100% on-device** (IndexedDB with `localStorage` fallback).
 - Model weights cache locally in browser storage.
-- External requests are only made directly from your browser to keyless public APIs when you enable/trigger them (Open-Meteo, Algolia HN, rss2json/BBC World, TVMaze, Wikipedia, and CDN model downloads).
+- External requests are only made directly from your browser to keyless public APIs when you enable/trigger them (Open-Meteo, Algolia HN, rss2json/BBC World, TVMaze, Wikipedia, Jina Reader `r.jina.ai` for public non-LAN links, and CDN model/runtime downloads).
 - **`Reset Everything`** wipes IndexedDB, Cache Storage, service workers, and reloads fresh.
 
 ---

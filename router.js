@@ -67,6 +67,11 @@ const neuralRouter = {
           const sess = await ortMod.InferenceSession.create("./router/router_int8.onnx", {
             executionProviders: ["wasm"],
           });
+          const stillOn = (await tx("meta", "readonly", (s) => s.get("neural_router"))) !== false;
+          if (!stillOn) {
+            document.getElementById("routerStatus").textContent = "Basic mode";
+            return;
+          }
           this.ortSess = sess;
           this.ort = ortMod;
           this.tokenizer = tok;
@@ -138,10 +143,13 @@ const neuralRouter = {
         .map((intent, i) => ({ intent, score: probs[i], margin: probs[i] - chatScore }))
         .filter((s) => s.intent !== "chat")
         .sort((a, b) => b.score - a.score);
-      const best = scores[0];
-      const selected = best && best.score >= 0.35 && best.score > chatScore ? [best] : [];
+      // Multi-label overlay: keep top-k qualifying tools (fixes single-label regression)
+      // Preserve true math/reminder intent from classify() so benchmarks & callers see it accurately
+      const selected = scores
+        .filter((s) => s.score >= 0.25 && s.score > chatScore)
+        .slice(0, 3);
       if (!selected.length) {
-        return { intent: "chat", score: chatScore, chatScore, margin: best ? best.margin : 0, hasFact, selected: [], scores };
+        return { intent: "chat", score: chatScore, chatScore, margin: scores[0]?.margin ?? 0, hasFact, selected: [], scores };
       }
       return { ...selected[0], chatScore, hasFact, selected, scores };
     }
@@ -176,7 +184,16 @@ const neuralRouter = {
     return { ...selected[0], chatScore, hasFact: 0, selected, scores };
   },
   async similarity(a, b) {
-    if (!this.ready || !this.pipe || !a || !b) return 1;
+    if (!a || !b) return 1;
+    if (!this.ready || !this.pipe) {
+      // Fast Jaccard fallback when running distilled ONNX mode (no embedding pipe)
+      const wa = new Set(String(a).toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 2));
+      const wb = new Set(String(b).toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 2));
+      if (!wa.size || !wb.size) return 1;
+      let inter = 0;
+      for (const w of wa) if (wb.has(w)) inter++;
+      return inter / Math.max(1, wa.size + wb.size - inter);
+    }
     const [va, vb] = await Promise.all([
       this.pipe(a, { pooling: "mean", normalize: true }),
       this.pipe(b, { pooling: "mean", normalize: true }),

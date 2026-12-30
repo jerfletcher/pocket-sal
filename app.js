@@ -7,17 +7,25 @@ import { runBrowserAB, formatABReport } from "./eval_browser.js";
 // -----------------------------------------------------------------------
 // 3d. Mini background distillation (mirroring sal pulse / morning-mind)
 // -----------------------------------------------------------------------
+// Serialize all WebLLM generate() calls so background reflection never collides with a live turn
+let genChain = Promise.resolve();
+function withGenLock(fn) {
+  const next = genChain.then(fn, fn);
+  genChain = next.catch(() => {});
+  return next;
+}
+
 let reflecting = false;
 async function maybeReflect(force = false) {
   if (reflecting || !window.PocketAdapter.ready) return 0;
-  const allMsgs = await Store.listMessages();
-  const lastId = await Store.getLastReflectedId();
-  const unreflected = allMsgs.filter((m) => (m.id || 0) > lastId);
-  if (!force && unreflected.length < CONFIG.reflectEvery) return 0;
-  if (!unreflected.length) return 0;
-
   reflecting = true;
   try {
+    const allMsgs = await Store.listMessages();
+    const lastId = await Store.getLastReflectedId();
+    const unreflected = allMsgs.filter((m) => (m.id || 0) > lastId);
+    if (!force && unreflected.length < CONFIG.reflectEvery) return 0;
+    if (!unreflected.length) return 0;
+
     const existing = await Store.listMemories();
     const existingBlock = existing.length
       ? "\nAlready remembered (do NOT repeat these):\n" + existing.slice(-20).map((m) => `- ${m.text}`).join("\n")
@@ -27,18 +35,20 @@ async function maybeReflect(force = false) {
       .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${cleanDisplay(m.content)}`)
       .filter((line) => line.length > 5)
       .join("\n");
-    const raw = await window.PocketAdapter.generate(
-      normalizeChatMessages([
-        {
-          role: "system",
-          content:
-            "Extract 0 to 3 genuinely NEW lasting personal facts about the user (name, location, pets, job, preferences, habits, goals, plans) from the user's messages. " +
-            "Write each as one short plain-text line under 12 words starting with 'User: '. " +
-            "Ignore questions, tool outputs, and small talk. If nothing new was stated, output NONE." +
-            existingBlock,
-        },
-        { role: "user", content: transcript },
-      ])
+    const raw = await withGenLock(() =>
+      window.PocketAdapter.generate(
+        normalizeChatMessages([
+          {
+            role: "system",
+            content:
+              "Extract 0 to 3 genuinely NEW lasting personal facts about the user (name, location, pets, job, preferences, habits, goals, plans) from the user's messages. " +
+              "Write each as one short plain-text line under 12 words starting with 'User: '. " +
+              "Ignore questions, tool outputs, and small talk. If nothing new was stated, output NONE." +
+              existingBlock,
+          },
+          { role: "user", content: transcript },
+        ])
+      )
     );
     let added = 0;
     const saved = [];
@@ -71,8 +81,8 @@ async function maybeReflect(force = false) {
     if (added > 0) {
       await refreshMemories();
       appendBubble("meta", `Noted · ${added} saved`);
-      // Quiet background curiosity: look up one newly noticed topic when online
-      if (navigator.onLine !== false && saved.length) {
+      // Quiet background curiosity only when Wikipedia skill is explicitly enabled
+      if (navigator.onLine !== false && isToolEnabled("wiki_search") && saved.length) {
         maybeExplore(saved[0]);
       }
     }
@@ -344,7 +354,7 @@ function selectRelevantSources(replyText, candidateSources, maxLinks = 3) {
     .sort((a, b) => b.hits - a.hits || b.ratio - a.ratio)
     .slice(0, maxLinks)
     .map((x) => x.s);
-  return matched;
+  return matched.length ? matched : unique.slice(0, 1);
 }
 
 function renderMetaTag(div, meta, sources = []) {
@@ -592,8 +602,16 @@ async function boot() {
         ? (body ? `${body}\n${urlInText}` : `Summarize this: ${urlInText}`)
         : body;
       const inputEl = $("promptInput");
-      if (inputEl && draft) inputEl.value = draft;
+      if (inputEl && draft) {
+        inputEl.value = draft;
+        try { sessionStorage.setItem("pocket_shared_draft", draft); } catch {}
+      }
       window.history.replaceState({}, "", location.pathname);
+    } else {
+      try {
+        const savedDraft = sessionStorage.getItem("pocket_shared_draft");
+        if (savedDraft && $("promptInput") && !$("promptInput").value) $("promptInput").value = savedDraft;
+      } catch {}
     }
 
     const cached = await isModelCached(modelSelect.value);
@@ -836,6 +854,7 @@ $("composer").onsubmit = async (e) => {
   const userText = input.value.trim();
   if (!userText) return;
   input.value = "";
+  try { sessionStorage.removeItem("pocket_shared_draft"); } catch {}
   sendBtn.disabled = true;
 
   const userBubble = appendBubble("user", userText);
@@ -943,7 +962,7 @@ $("composer").onsubmit = async (e) => {
       const tool = TOOL_MAP[c.id];
       if (!tool) return false;
       if (!isToolEnabled(tool.id)) return false;
-      if (isOffline && tool.id !== "math") {
+      if (isOffline && tool.id !== "math" && tool.id !== "device_info") {
         metaNotes.push("Offline · using memory");
         return false;
       }
@@ -994,20 +1013,22 @@ $("composer").onsubmit = async (e) => {
     const genStart = performance.now();
     let firstTokenAt = 0;
     setActivity("Writing…");
-    let reply = await window.PocketAdapter.generate(normalizeChatMessages(messages), {
-      onToken: (_, full) => {
-        if (!firstTokenAt && full) firstTokenAt = performance.now();
-        const think = extractThink(full);
-        const txt = cleanDisplay(full);
-        if (txt) {
-          ensureBubble().textContent = txt;
-          setActivity("Writing…");
-        } else if (think) {
-          setActivity(`Thinking · ${think}`);
-        }
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-      },
-    });
+    let reply = await withGenLock(() =>
+      window.PocketAdapter.generate(normalizeChatMessages(messages), {
+        onToken: (_, full) => {
+          if (!firstTokenAt && full) firstTokenAt = performance.now();
+          const think = extractThink(full);
+          const txt = cleanDisplay(full);
+          if (txt) {
+            ensureBubble().textContent = txt;
+            setActivity("Writing…");
+          } else if (think) {
+            setActivity(`Thinking · ${think}`);
+          }
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        },
+      })
+    );
 
     // Bounded multi-step tool loop (max 2 extra steps: [[CALC: ...]] and/or [[SEARCH: ...]])
     // Lets a non-thinking 1B model verify numbers/facts step-by-step without infinite loops.
@@ -1033,7 +1054,7 @@ $("composer").onsubmit = async (e) => {
                 stepCtx.push(`Could not evaluate "${expr}".`);
               }
             } catch (ce) {
-              stepCtx.push(`<calc-error>${ce.message}</calc-error>`);
+              stepCtx.push(`Could not evaluate "${expr}": ${ce.message}`);
             }
           })
         );
@@ -1066,19 +1087,21 @@ $("composer").onsubmit = async (e) => {
         content: stepCtx.join("\n\n") + "\nUse this exact result. If you need one more step, emit [[CALC: ...]] or [[SEARCH: ...]]; otherwise give your final natural reply.",
       });
       setActivity("Writing…");
-      reply = await window.PocketAdapter.generate(normalizeChatMessages(messages), {
-        onToken: (_, full) => {
-          const think = extractThink(full);
-          const txt = cleanDisplay(full);
-          if (txt) {
-            ensureBubble().textContent = txt;
-            setActivity("Writing…");
-          } else if (think) {
-            setActivity(`Thinking · ${think}`);
-          }
-          messagesEl.scrollTop = messagesEl.scrollHeight;
-        },
-      });
+      reply = await withGenLock(() =>
+        window.PocketAdapter.generate(normalizeChatMessages(messages), {
+          onToken: (_, full) => {
+            const think = extractThink(full);
+            const txt = cleanDisplay(full);
+            if (txt) {
+              ensureBubble().textContent = txt;
+              setActivity("Writing…");
+            } else if (think) {
+              setActivity(`Thinking · ${think}`);
+            }
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          },
+        })
+      );
     }
 
     // Handle [[NAME: ...]], [[PERSONA: ...]], and [[REMEMBER: fact]] saves
@@ -1131,11 +1154,12 @@ $("composer").onsubmit = async (e) => {
     metaNotes.push(`${totalSec.toFixed(1)}s · ${tps} tok/s`);
 
     const metaStr = metaNotes.join(" · ");
-    const shownSources = selectRelevantSources(cleaned || reply, searchSources, 3);
+    const safeText = cleaned || "(no visible reply)";
+    const shownSources = selectRelevantSources(safeText, searchSources, 3);
     const outBubble = ensureBubble();
-    outBubble.textContent = cleaned || reply;
+    outBubble.textContent = safeText;
     renderMetaTag(outBubble, metaStr, shownSources);
-    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, shownSources, [...activityLines], modelSelect.value, trace);
+    const assistantMsgId = await Store.addMessage("assistant", safeText, metaStr, shownSources, [...activityLines], modelSelect.value, trace);
     if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
     // Run lightweight background reflection immediately when the distilled System 0
