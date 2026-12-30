@@ -234,8 +234,8 @@
       </div>
     </div>
     <div class="controls">
-      <button id="loadBtn" class="primary">Wake up</button>
-      <button id="drawerBtn" title="Settings &amp; memory" aria-label="Menu">⋯</button>
+      <button id="loadBtn" class="primary" style="display:none;">Try again</button>
+      <button id="drawerBtn" title="Settings" aria-label="Menu">⋯</button>
     </div>
   </header>
 
@@ -584,33 +584,22 @@
       }
     }
 
-    async function boot() {
-      personaInput.value = await Store.getPersona();
-      $("cityInput").value = await Store.getCity();
-      await refreshMemories();
-      const history = await Store.listMessages();
-      if (!history.length) {
-        appendBubble("meta", "Tap Wake up when you're ready.");
-      } else {
-        for (const m of history) appendBubble(m.role, m.content, m.meta || "");
-      }
-    }
-
-    loadBtn.onclick = async () => {
-      loadBtn.disabled = true;
+    async function startApp() {
+      loadBtn.style.display = "none";
       progressEl.style.display = "block";
+      progressEl.textContent = "Getting ready (first time takes a minute)…";
       statusEl.className = "badge";
-      statusEl.textContent = "Loading WebGPU model...";
+      statusEl.textContent = "Waking up…";
       try {
         await window.PocketAdapter.load(modelSelect.value, (txt) => {
-          progressEl.textContent = txt;
+          progressEl.textContent = txt.replace(/Loading model from cache/i, "Waking up")
+            .replace(/Fetching param cache/i, "Downloading memory")
+            .replace(/Finish loading/i, "Almost here");
         });
         progressEl.style.display = "none";
         statusEl.className = "badge ok";
-        statusEl.textContent = `Ready · ${modelSelect.value}`;
-        sendBtn.disabled = false;
-        loadBtn.style.display = "none";
         statusEl.textContent = "Here";
+        sendBtn.disabled = false;
         const existing = await Store.listMessages();
         if (!existing.length) {
           const persona = await Store.getPersona();
@@ -634,11 +623,22 @@
       } catch (err) {
         progressEl.style.display = "none";
         statusEl.className = "badge err";
-        statusEl.textContent = "Load failed";
-        appendBubble("meta", `Error: ${err.message}`);
-        loadBtn.disabled = false;
+        statusEl.textContent = "Couldn't wake up";
+        appendBubble("meta", err.message);
+        loadBtn.style.display = "inline-block";
       }
-    };
+    }
+
+    async function boot() {
+      personaInput.value = await Store.getPersona();
+      $("cityInput").value = await Store.getCity();
+      await refreshMemories();
+      const history = await Store.listMessages();
+      for (const m of history) appendBubble(m.role, m.content, m.meta || "");
+      startApp();
+    }
+
+    loadBtn.onclick = () => startApp();
 
     $("savePersonaBtn").onclick = async () => {
       await Store.setPersona(personaInput.value.trim() || DEFAULT_PERSONA);
