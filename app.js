@@ -877,9 +877,11 @@ $("composer").onsubmit = async (e) => {
     }
 
     const genStart = performance.now();
+    let firstTokenAt = 0;
     setActivity("Writing…");
     let reply = await window.PocketAdapter.generate(messages, {
       onToken: (_, full) => {
+        if (!firstTokenAt && full) firstTokenAt = performance.now();
         const think = extractThink(full);
         const txt = cleanDisplay(full);
         if (txt) {
@@ -998,10 +1000,12 @@ $("composer").onsubmit = async (e) => {
       }
     }
     const cleaned = cleanDisplay(reply);
-    const elapsedSec = Math.max(0.1, (performance.now() - genStart) / 1000);
+    const nowMs = performance.now();
+    const totalSec = Math.max(0.1, (nowMs - genStart) / 1000);
+    const decodeSec = firstTokenAt ? Math.max(0.1, (nowMs - firstTokenAt) / 1000) : totalSec;
     const estTokens = Math.max(1, Math.round((reply || "").trim().split(/\s+/).length * 1.3));
-    const tps = Math.round(estTokens / elapsedSec);
-    metaNotes.push(`${elapsedSec.toFixed(1)}s · ${tps} tok/s`);
+    const tps = Math.round(estTokens / decodeSec);
+    metaNotes.push(`${totalSec.toFixed(1)}s · ${tps} tok/s`);
 
     const metaStr = metaNotes.join(" · ");
     const outBubble = ensureBubble();
