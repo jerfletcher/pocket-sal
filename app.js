@@ -795,14 +795,21 @@ $("composer").onsubmit = async (e) => {
   resetActivityLog();
   let metaNotes = [];
   let searchSources = [];
-  if (relevant.length) metaNotes.push(`${relevant.length} mem`);
+  if (relevant.length) {
+    metaNotes.push(`${relevant.length} mem`);
+    setActivity(`Memory · loaded ${relevant.length}`);
+  }
+  if (topicShifted) {
+    metaNotes.push("new topic");
+    setActivity("Topic shifted · pruned old history");
+  }
   if (recalled.length) {
     metaNotes.push(`${recalled.length} recall`);
-    setActivity(`Recalled ${recalled.length} past message${recalled.length > 1 ? "s" : ""}…`);
-  } else {
-    setActivity("Thinking…");
+    setActivity(`Recalled ${recalled.length} past turn${recalled.length > 1 ? "s" : ""}`);
   }
-  if (topicShifted) metaNotes.push("new topic");
+  if (routed.source?.startsWith("neural:")) {
+    setActivity(`Routed · ${routed.source.replace("neural:", "")}`);
+  }
   if (routed.reminder) {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
     await refreshReminders();
@@ -851,6 +858,7 @@ $("composer").onsubmit = async (e) => {
         metaNotes.push(val.meta);
         searchSources.push(...val.sources);
         ctxBlocks.push(val.ctx);
+        setActivity(`Loaded · ${val.meta}`);
       }
       if (ctxBlocks.length) {
         messages.push({
@@ -996,7 +1004,10 @@ $("composer").onsubmit = async (e) => {
   } catch (err) {
     ensureBubble().textContent = `Error: ${err.message}`;
   } finally {
-    setActivity("");
+    const summary = metaNotes.length
+      ? `Done · ${metaNotes.filter((n) => !n.startsWith("Routed")).slice(0, 3).join(" · ")}`
+      : "Done";
+    setActivity(summary, { log: false, busy: false });
     sendBtn.disabled = false;
   }
 };
