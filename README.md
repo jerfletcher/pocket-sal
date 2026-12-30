@@ -133,4 +133,4 @@ Deployments run automatically on push to `main` via [`.github/workflows/pages.ym
 
 ## License
 
-[MIT](./LICENSE) © 2026 Jeremy Fletcher
+[MIT](./LICENSE) © 2026 Jeremy Fletcher · [Privacy Policy](./PRIVACY.md) · [Contributing](./CONTRIBUTING.md)
