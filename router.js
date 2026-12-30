@@ -56,6 +56,7 @@ const neuralRouter = {
     if (!this.ready || !this.pipe) return null;
     const out = await this.pipe(text, { pooling: "mean", normalize: true });
     const q = Array.from(out.data);
+    let chatScore = -1;
     let best = { intent: "chat", score: -1 };
     for (const [intent, vecs] of Object.entries(this.protoVecs)) {
       let maxSim = -1;
@@ -64,9 +65,12 @@ const neuralRouter = {
         for (let i = 0; i < q.length; i++) dot += q[i] * v[i];
         if (dot > maxSim) maxSim = dot;
       }
-      if (maxSim > best.score) best = { intent, score: maxSim };
+      if (intent === "chat") chatScore = maxSim;
+      else if (maxSim > best.score) best = { intent, score: maxSim };
     }
-    return best;
+    const margin = best.score - chatScore;
+    if (chatScore >= best.score) return { intent: "chat", score: chatScore, chatScore, margin };
+    return { ...best, chatScore, margin };
   },
 };
 window.PocketNeuralRouter = neuralRouter;
@@ -112,21 +116,21 @@ window.PocketRouter = {
       }
     }
 
-    // 3. Neural MiniLM router PRIMARY for all open-ended language intents
+    // 3. Neural MiniLM router PRIMARY for all open-ended language intents (margin vs chat)
     if (!result.calls.length && !result.reminder && neuralRouter.ready) {
       const decision = await neuralRouter.classify(userText);
-      if (decision && decision.intent !== "chat" && decision.score >= 0.40) {
+      if (decision && decision.intent !== "chat" && decision.score >= 0.35 && decision.margin >= 0.18) {
         const tool = TOOL_MAP[decision.intent];
         if (tool) {
           // Prefer clean argument extraction if available, else tool's neuralQuery fallback
           const arg = tool.match(userText, allMsgs) ?? tool.neuralQuery?.(userText);
           if (arg !== null && arg !== undefined) {
             result.calls.push({ id: tool.id, arg });
-            result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
+            result.source = `neural:${decision.intent}(${decision.score.toFixed(2)},+${decision.margin.toFixed(2)})`;
           }
         }
       } else {
-        result.source = decision ? `neural:chat(${decision.score.toFixed(2)})` : "local";
+        result.source = decision ? `neural:chat(${decision.chatScore.toFixed(2)})` : "local";
       }
     }
 
