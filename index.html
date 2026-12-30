@@ -587,6 +587,18 @@
       }));
     }
 
+    async function worldNewsSearch(limit = 4) {
+      const feed = "https://feeds.bbci.co.uk/news/world/rss.xml";
+      const res = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed)}`);
+      if (!res.ok) throw new Error(`News HTTP ${res.status}`);
+      const data = await res.json();
+      return (data?.items || []).slice(0, limit).map((item) => ({
+        title: item.title || "Headline",
+        snippet: `${item.title || ""} — ${(item.description || "").replace(/<[^>]+>/g, "").slice(0, 140)}`,
+        url: item.link || "https://www.bbc.com/news/world",
+      }));
+    }
+
     async function tvSearch(query, limit = 3) {
       const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
       if (!res.ok) throw new Error(`TVMaze HTTP ${res.status}`);
@@ -705,6 +717,10 @@
       return q;
     }
 
+    function extractWorldNews(userText) {
+      return /\b(world\s+news|in\s+the\s+news|latest\s+news|breaking\s+news|headlines|current\s+events|what'?s\s+happening\s+in\s+the\s+world)\b/i.test(userText);
+    }
+
     function extractTVQuery(userText) {
       if (/\b(favorite|best|popular|trending|good|new)\s+(tv\s+)?show(s)?\b/i.test(userText)) {
         const m = userText.match(/\b(?:called|like|about)\s+([A-Za-z0-9\s:'&-]{2,35})/i);
@@ -748,6 +764,12 @@
         "explain this real world topic fact or event",
         "when did this happen and what are the details",
         "look up factual background information about something",
+      ],
+      world_news: [
+        "what is going on in the world news today",
+        "give me the latest headlines and breaking news",
+        "anything crazy happening globally right now",
+        "catch me up on current events",
       ],
       chat: [
         "hey how are you feeling today",
@@ -818,6 +840,7 @@
       async route(userText, allMsgs) {
         const weatherCity = extractWeatherCity(userText);
         const hnQuery = extractHNQuery(userText);
+        const worldNews = extractWorldNews(userText);
         const tvQuery = extractTVQuery(userText);
         // Only suppress wiki when the text is purely one specific tool; allow multi-tool prompts
         const searchQuery = /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(userText)
@@ -826,6 +849,7 @@
         const result = {
           weatherCity,
           hnQuery, // null = not triggered; "" = front page; string = search query
+          worldNews,
           tvQuery,
           searchQuery,
           fact: extractDurableFact(userText),
@@ -852,7 +876,7 @@
           }
         }
         // Layer 3: neural decision model fills in fuzzy natural intents when regex didn't fire
-        const anyTool = result.weatherCity || result.hnQuery !== null || result.tvQuery || result.searchQuery || result.reminder;
+        const anyTool = result.weatherCity || result.hnQuery !== null || result.worldNews || result.tvQuery || result.searchQuery || result.reminder;
         if (!anyTool && neuralRouter.ready) {
           const decision = await neuralRouter.classify(userText);
           if (decision && decision.score >= 0.42 && decision.intent !== "chat") {
@@ -861,6 +885,8 @@
               result.weatherCity = "__DEFAULT__";
             } else if (decision.intent === "hacker_news") {
               result.hnQuery = "";
+            } else if (decision.intent === "world_news") {
+              result.worldNews = true;
             } else if (decision.intent === "tv_show") {
               const kw = tokenize(userText).filter((t) => !/^(been|bingeing|watching|great|good|show|shows|series|lately|seen|watch|recommend|drama)$/.test(t));
               result.tvQuery = kw.length ? kw.slice(0, 3).join(" ") : "Severance";
@@ -1364,6 +1390,19 @@
                 ctx: `<hn-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</hn-results>`,
               } : null)
               .catch((he) => ({ err: `HN err: ${he.message}` }))
+          );
+        }
+
+        if (routed.worldNews) {
+          activeLabels.push("headlines");
+          toolJobs.push(
+            worldNewsSearch(4)
+              .then((hits) => hits.length ? {
+                meta: "BBC World",
+                sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
+                ctx: `<world-news>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</world-news>`,
+              } : null)
+              .catch((ne) => ({ err: `News err: ${ne.message}` }))
           );
         }
 
