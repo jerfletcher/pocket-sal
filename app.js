@@ -711,7 +711,8 @@ $("exportBtn").onclick = async () => {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `pocket-sal-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  a.download = `pocket-sal-backup-${stamp}.json`;
   a.click();
 };
 $("importBtn").onclick = () => $("importFile").click();
