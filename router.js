@@ -1,5 +1,5 @@
-import { Store, tx } from "./store.js";
-import { TOOLS, TOOL_MAP, extractDurableFact, extractReminder } from "./tools.js";
+import { Store, tx } from "./store.js?v=4";
+import { TOOLS, TOOL_MAP, extractDurableFact, extractReminder } from "./tools.js?v=4";
 
 const CHAT_PROTOTYPES = [
   "hey how are you feeling today",

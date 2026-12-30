@@ -1,7 +1,7 @@
-import { DEFAULT_PERSONA, Store, tx, topMemories } from "./store.js";
-import { TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
-import { neuralRouter, webllmAdapter } from "./router.js";
-import { runBrowserAB, formatABReport } from "./eval_browser.js";
+import { DEFAULT_PERSONA, Store, tx, topMemories } from "./store.js?v=4";
+import { TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js?v=4";
+import { neuralRouter, webllmAdapter } from "./router.js?v=4";
+import { runBrowserAB, formatABReport } from "./eval_browser.js?v=4";
 
 // -----------------------------------------------------------------------
 // 3d. Mini background distillation (mirroring sal pulse / morning-mind)

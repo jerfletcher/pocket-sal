@@ -1,4 +1,4 @@
-import { Store, tokenize } from "./store.js";
+import { Store, tokenize } from "./store.js?v=4";
 
 // -----------------------------------------------------------------------
 // 3. Keyless Wikipedia Search (CORS *, works from static GH Pages)
