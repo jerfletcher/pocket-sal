@@ -151,12 +151,10 @@ async function buildNowBlock(lastTs) {
 //     Optional LAN clef-flash endpoint + instant local heuristic fallback.
 // -----------------------------------------------------------------------
 function extractLookupQuery(userText, allMsgs) {
-  const explicit = /\b(look\s+up|look\s+about|search|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did)\b/i.test(userText);
-  if (!explicit) return "";
   const cleaned = userText
     .replace(/^(ok|hey|can you|please|go|just)\s+/i, "")
-    .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did|the|a|an|famous|one|about)\b/gi, " ")
-    .replace(/[^\w\s-]/g, " ")
+    .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+(?:is|was|are|were|wrote|discovered|invented|built|made|directed|founded|won|created)|in\s+what\s+year|what\s+(?:is|was|are|were|element|country|city|year|capital)|where\s+(?:is|was|are)|when\s+(?:did|was)|which|did|does|happen|the|a|an|famous|one|about|has|have)\b/gi, " ")
+    .replace(/[^\w\s'-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (cleaned.length >= 2) return cleaned;
@@ -437,13 +435,18 @@ const TOOLS = [
     label: "wiki",
     requiresSearchToggle: true,
     prototypes: [
-      "who is that famous historical person or scientist",
-      "explain this real world topic fact or event",
-      "when did this happen and what are the details",
-      "look up factual background information about something",
+      "who wrote this book or novel",
+      "who discovered or invented this scientific thing",
+      "what is the capital city or chemical element",
+      "in what year did this historical event happen",
     ],
     match: (t, msgs) =>
-      !extractMathExpr(t) && /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(t)
+      !extractMathExpr(t) &&
+      !extractWeatherCity(t) &&
+      extractHNQuery(t) === null &&
+      !extractWorldNews(t) &&
+      !extractTVQuery(t) &&
+      /\b(look\s+up|search|wikipedia|wiki|who\s+(?:is|was|wrote|discovered|invented|built|directed|founded|won|created)|what\s+(?:is|was|element|capital|year|country|city)|in\s+what\s+year|when\s+(?:did|was)|where\s+(?:is|was)|which\s+\w+\s+(?:is|was|has|won))\b/i.test(t)
         ? extractLookupQuery(t, msgs) || null
         : null,
     neuralQuery: (t) => {
