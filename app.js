@@ -1,6 +1,7 @@
 import { DEFAULT_PERSONA, Store, tx, topMemories } from "./store.js";
 import { TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { neuralRouter, webllmAdapter } from "./router.js";
+import { runBrowserAB, formatABReport } from "./eval_browser.js";
 
 // -----------------------------------------------------------------------
 // 3d. Mini background distillation (mirroring sal pulse / morning-mind)
@@ -615,5 +616,39 @@ $("composer").onsubmit = async (e) => {
 window.addEventListener("resize", () => {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 });
+
+let abRunning = false;
+const abEvalBtn = $("abEvalBtn");
+if (abEvalBtn) {
+  abEvalBtn.onclick = async () => {
+    if (abRunning) return;
+    if (!window.PocketAdapter.ready) {
+      appendBubble("meta", "Wake up the model first, then run the A/B eval.");
+      return;
+    }
+    abRunning = true;
+    abEvalBtn.disabled = true;
+    sendBtn.disabled = true;
+    $("sidebar").classList.remove("open");
+    const out = appendBubble("meta", "Starting A/B eval (raw model vs Pocket SAL)…");
+    out.style.whiteSpace = "pre-wrap";
+    out.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, monospace";
+    out.style.fontSize = "12px";
+    try {
+      const res = await runBrowserAB(window.PocketAdapter, (msg) => {
+        out.textContent = msg;
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      });
+      out.textContent = formatABReport(res);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    } catch (err) {
+      out.textContent = `A/B eval error: ${err.message}`;
+    } finally {
+      abRunning = false;
+      abEvalBtn.disabled = false;
+      sendBtn.disabled = false;
+    }
+  };
+}
 
 boot();
