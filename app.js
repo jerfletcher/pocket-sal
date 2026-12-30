@@ -1,0 +1,523 @@
+import { DEFAULT_PERSONA, Store, tx, topMemories } from "./store.js";
+import { TOOL_MAP, buildNowBlock, getWeatherLine, resetWeatherCache } from "./tools.js";
+import { neuralRouter, webllmAdapter } from "./router.js";
+
+// -----------------------------------------------------------------------
+// 3d. Mini background distillation (mirroring sal pulse / morning-mind)
+// -----------------------------------------------------------------------
+let reflecting = false;
+async function maybeReflect(force = false) {
+  if (reflecting || !window.PocketAdapter.ready) return 0;
+  const allMsgs = await Store.listMessages();
+  const lastId = await Store.getLastReflectedId();
+  const unreflected = allMsgs.filter((m) => (m.id || 0) > lastId);
+  if (!force && unreflected.length < 16) return 0;
+  if (!unreflected.length) return 0;
+
+  reflecting = true;
+  try {
+    const transcript = unreflected
+      .slice(-16)
+      .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${m.content}`)
+      .join("\n");
+    const raw = await window.PocketAdapter.generate([
+      {
+        role: "system",
+        content:
+          "You are quietly journaling a few durable memories from this conversation. " +
+          "Output ONLY 0 to 3 short bullet lines (each under 12 words) of lasting facts, names, preferences, shows/topics they or you like, or inside jokes worth remembering. " +
+          "If nothing durable happened, output NONE.",
+      },
+      { role: "user", content: transcript },
+    ]);
+    let added = 0;
+    if (!/^\s*NONE\s*$/i.test(raw)) {
+      for (const line of raw.split("\n")) {
+        const clean = line.replace(/^[-*•\d.)\s]+/, "").trim();
+        if (clean.length >= 4 && clean.length <= 120 && !/^NONE$/i.test(clean)) {
+          await Store.addMemory(clean);
+          added++;
+        }
+      }
+    }
+    const maxId = allMsgs[allMsgs.length - 1]?.id || lastId;
+    await Store.setLastReflectedId(maxId);
+    if (added > 0) {
+      await refreshMemories();
+      appendBubble("meta", `Noted · ${added} saved`);
+    }
+    return added;
+  } catch {
+    return 0;
+  } finally {
+    reflecting = false;
+  }
+}
+
+// -----------------------------------------------------------------------
+// 3e. Local PWA reminders + best-effort notifications
+// -----------------------------------------------------------------------
+let swReg = null;
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").then((r) => { swReg = r; }).catch(() => {});
+}
+
+async function showLocalNotif(title, body) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  try {
+    if (swReg?.showNotification) {
+      await swReg.showNotification(title, { body, icon: "./icon.svg", badge: "./icon.svg" });
+    } else {
+      new Notification(title, { body, icon: "./icon.svg" });
+    }
+  } catch {}
+}
+
+async function refreshReminders() {
+  const listEl = $("reminderList");
+  if (!listEl) return;
+  const all = await Store.listReminders();
+  const pending = all.filter((r) => !r.fired).sort((a, b) => a.dueAt - b.dueAt);
+  listEl.innerHTML = "";
+  for (const r of pending) {
+    const row = document.createElement("div");
+    row.className = "mem-item";
+    const mins = Math.max(0, Math.round((r.dueAt - Date.now()) / 60000));
+    const span = document.createElement("span");
+    span.textContent = `${r.text} · in ${mins}m`;
+    const del = document.createElement("button");
+    del.textContent = "×";
+    del.onclick = async () => { await Store.deleteReminder(r.id); refreshReminders(); };
+    row.append(span, del);
+    listEl.appendChild(row);
+  }
+}
+
+async function checkDueReminders() {
+  const all = await Store.listReminders();
+  const now = Date.now();
+  let firedAny = false;
+  for (const r of all) {
+    if (!r.fired && r.dueAt <= now) {
+      await Store.markReminderFired(r.id);
+      const msg = `Hey — reminder: ${r.text}`;
+      appendBubble("assistant", msg, "Reminder");
+      await Store.addMessage("assistant", msg, "Reminder");
+      await showLocalNotif("Pocket SAL", r.text);
+      firedAny = true;
+    }
+  }
+  if (firedAny) refreshReminders();
+}
+setInterval(checkDueReminders, 10000);
+
+
+// -----------------------------------------------------------------------
+// 5. UI Wiring
+// -----------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const messagesEl = $("messages");
+const statusEl = $("status");
+const progressEl = $("progressBar");
+const sendBtn = $("sendBtn");
+const loadBtn = $("loadBtn");
+const modelSelect = $("modelSelect");
+const personaInput = $("personaInput");
+const memListEl = $("memList");
+const memCountEl = $("memCount");
+const searchToggle = $("searchToggle");
+
+function renderMetaTag(div, meta, sources = []) {
+  if (!meta && (!sources || !sources.length)) return;
+  const wrap = document.createElement("div");
+  wrap.className = "tag";
+  if (meta) {
+    const span = document.createElement("span");
+    span.textContent = meta;
+    wrap.appendChild(span);
+  }
+  if (Array.isArray(sources)) {
+    for (const s of sources) {
+      if (!s?.url || !/^https?:\/\//i.test(s.url)) continue;
+      const a = document.createElement("a");
+      a.href = s.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = `${s.title || "source"} ↗`;
+      wrap.appendChild(a);
+    }
+  }
+  div.appendChild(wrap);
+}
+
+function appendBubble(role, content, meta = "", sources = []) {
+  const div = document.createElement("div");
+  div.className = `msg ${role}`;
+  div.textContent = content;
+  renderMetaTag(div, meta, sources);
+  messagesEl.appendChild(div);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  return div;
+}
+
+async function refreshMemories() {
+  const mems = await Store.listMemories();
+  memCountEl.textContent = String(mems.length);
+  memListEl.innerHTML = "";
+  for (const m of mems.slice().reverse()) {
+    const row = document.createElement("div");
+    row.className = "mem-item";
+    const span = document.createElement("span");
+    span.textContent = m.text;
+    const del = document.createElement("button");
+    del.textContent = "×";
+    del.title = "Delete memory";
+    del.onclick = async () => { await Store.deleteMemory(m.id); refreshMemories(); };
+    row.append(span, del);
+    memListEl.appendChild(row);
+  }
+}
+
+async function startApp() {
+  loadBtn.style.display = "none";
+  progressEl.style.display = "block";
+  progressEl.textContent = "Stretching and waking up… (first time takes a minute)";
+  statusEl.className = "badge";
+  statusEl.textContent = "Waking up…";
+  try {
+    await window.PocketAdapter.load(modelSelect.value, (txt) => {
+      const pct = txt.match(/(\d+(?:\.\d+)?)%/);
+      progressEl.textContent = pct
+        ? `Getting cozy… ${Math.round(parseFloat(pct[1]))}%`
+        : "Almost here…";
+    });
+    progressEl.style.display = "none";
+    statusEl.className = "badge ok";
+    statusEl.textContent = "Here";
+    sendBtn.disabled = false;
+    const existing = await Store.listMessages();
+    if (!existing.length) {
+      const persona = await Store.getPersona();
+      const wakeBubble = appendBubble("assistant", "…");
+      const opening = await window.PocketAdapter.generate(
+        [
+          { role: "system", content: persona },
+          { role: "user", content: "(You just woke up locally inside this person's browser — no cloud, no servers, whatever you say and remember stays saved right here on their device. Give a short, natural, dry, high-personality first text blinking awake, mentioning casually that you're running local here in the browser, and ask who they are.)" },
+        ],
+        {
+          onToken: (_, full) => {
+            wakeBubble.textContent = full.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          },
+        }
+      );
+      const cleanOpen = opening.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
+      wakeBubble.textContent = cleanOpen || "…whoa. Ok, I'm awake. Living right inside your browser, apparently — no cloud, just us, and whatever you tell me stays right here. Who are you?";
+      await Store.addMessage("assistant", wakeBubble.textContent, "");
+    }
+  } catch (err) {
+    progressEl.style.display = "none";
+    statusEl.className = "badge err";
+    statusEl.textContent = "Couldn't wake up";
+    appendBubble("meta", err.message);
+    loadBtn.style.display = "inline-block";
+  }
+}
+
+async function boot() {
+  personaInput.value = await Store.getPersona();
+  $("cityInput").value = await Store.getCity();
+  $("reflexUrlInput").value = await Store.getReflexUrl();
+  const routerPref = await tx("meta", "readonly", (s) => s.get("neural_router"));
+  $("routerToggle").checked = routerPref !== false;
+  await refreshMemories();
+  await refreshReminders();
+  if ("Notification" in window && Notification.permission === "granted") {
+    $("notifBtn").textContent = "Notifications On";
+    $("notifBtn").disabled = true;
+  }
+  const history = await Store.listMessages();
+  for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
+  neuralRouter.load();
+  await checkDueReminders();
+  startApp();
+}
+
+loadBtn.onclick = () => startApp();
+
+$("savePersonaBtn").onclick = async () => {
+  await Store.setPersona(personaInput.value.trim() || DEFAULT_PERSONA);
+  appendBubble("meta", "Persona saved locally.");
+};
+$("saveCityBtn").onclick = async () => {
+  const city = $("cityInput").value.trim();
+  await Store.setCity(city);
+  if (city) await Store.setCoords(null);
+  resetWeatherCache();
+  const wx = city ? await getWeatherLine() : "";
+  appendBubble("meta", city ? (wx ? `Weather set · ${wx}` : `Saved "${city}".`) : "Weather turned off.");
+};
+$("gpsBtn").onclick = () => {
+  if (!("geolocation" in navigator)) {
+    appendBubble("meta", "GPS isn't available in this browser.");
+    return;
+  }
+  $("gpsBtn").textContent = "Finding you…";
+  $("gpsBtn").disabled = true;
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const coords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+      await Store.setCoords(coords);
+      resetWeatherCache();
+      const wx = await getWeatherLine();
+      $("gpsBtn").textContent = "Location saved";
+      $("gpsBtn").disabled = false;
+      appendBubble("meta", wx ? `Got it · ${wx}` : "Location saved.");
+    },
+    () => {
+      $("gpsBtn").textContent = "Use my location";
+      $("gpsBtn").disabled = false;
+      appendBubble("meta", "Couldn't get location — you can type a city instead.");
+    },
+    { timeout: 10000, maximumAge: 600000 }
+  );
+};
+$("notifBtn").onclick = async () => {
+  if (!("Notification" in window)) {
+    appendBubble("meta", "Notifications aren't supported here.");
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm === "granted") {
+    $("notifBtn").textContent = "Notifications On";
+    $("notifBtn").disabled = true;
+    appendBubble("meta", "Notifications enabled.");
+  } else {
+    appendBubble("meta", "Notifications blocked in browser settings.");
+  }
+};
+$("routerToggle").onchange = async (e) => {
+  await tx("meta", "readwrite", (s) => s.put(e.target.checked, "neural_router"));
+  if (e.target.checked) neuralRouter.load();
+  else {
+    neuralRouter.ready = false;
+    $("routerStatus").textContent = "Router: heuristics only";
+    $("routerStatus").className = "badge";
+  }
+};
+$("saveReflexBtn").onclick = async () => {
+  const u = $("reflexUrlInput").value.trim();
+  await Store.setReflexUrl(u);
+  appendBubble("meta", u ? "Reflex router URL saved." : "Using local built-in router.");
+};
+$("reflectNowBtn").onclick = async () => {
+  $("sidebar").classList.remove("open");
+  const n = await maybeReflect(true);
+  if (!n) appendBubble("meta", "Nothing new to reflect on.");
+};
+$("addMemBtn").onclick = async () => {
+  const val = $("newMemInput").value;
+  if (!val.trim()) return;
+  await Store.addMemory(val);
+  $("newMemInput").value = "";
+  refreshMemories();
+};
+$("clearChatBtn").onclick = async () => {
+  await Store.clearMessages();
+  messagesEl.innerHTML = "";
+  appendBubble("meta", "Chat cleared.");
+};
+$("clearMemBtn").onclick = async () => {
+  await Store.clearMemories();
+  await refreshMemories();
+  appendBubble("meta", "Memory cleared.");
+};
+$("resetAllBtn").onclick = async () => {
+  await Store.resetAll();
+  personaInput.value = await Store.getPersona();
+  $("cityInput").value = "";
+  resetWeatherCache();
+  await refreshMemories();
+  messagesEl.innerHTML = "";
+  $("sidebar").classList.remove("open");
+  if (window.PocketAdapter.ready) startApp();
+  else appendBubble("meta", "Reset to fresh.");
+};
+$("drawerBtn").onclick = () => $("sidebar").classList.toggle("open");
+$("closeDrawerBtn").onclick = () => $("sidebar").classList.remove("open");
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("sidebar").classList.remove("open");
+});
+$("exportBtn").onclick = async () => {
+  const data = await Store.exportAll();
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `pocket-sal-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+};
+$("importBtn").onclick = () => $("importFile").click();
+$("importFile").onchange = async (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  const data = JSON.parse(await f.text());
+  await Store.importAll(data);
+  personaInput.value = await Store.getPersona();
+  await refreshMemories();
+  messagesEl.innerHTML = "";
+  for (const m of await Store.listMessages()) appendBubble(m.role, m.content, m.meta || "");
+  appendBubble("meta", "Backup imported.");
+};
+
+$("composer").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!window.PocketAdapter.ready) return;
+  const input = $("promptInput");
+  const userText = input.value.trim();
+  if (!userText) return;
+  input.value = "";
+  sendBtn.disabled = true;
+
+  appendBubble("user", userText);
+  await Store.addMessage("user", userText);
+
+  const persona = await Store.getPersona();
+  const allMems = await Store.listMemories();
+  const relevant = topMemories(userText, allMems, 5);
+  const allMsgs = await Store.listMessages();
+  const prevMsg = allMsgs.length >= 2 ? allMsgs[allMsgs.length - 2] : null;
+  const history = allMsgs.slice(-8);
+
+  const nowBlock = await buildNowBlock(prevMsg?.ts);
+  const memBlock = relevant.length
+    ? "\n\n<local-memory>\n" + relevant.map((m) => `- ${m.text}`).join("\n") + "\n</local-memory>"
+    : "";
+  const messages = [
+    { role: "system", content: persona + nowBlock + memBlock },
+    ...history.map((m) => ({ role: m.role, content: m.content })),
+  ];
+
+  const bubble = appendBubble("assistant", "…");
+  let metaNotes = [];
+  let searchSources = [];
+  if (relevant.length) metaNotes.push(`${relevant.length} mem`);
+
+  // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
+  const routed = await window.PocketRouter.route(userText, allMsgs);
+  if (routed.reminder) {
+    await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
+    await refreshReminders();
+    metaNotes.push(`Reminder (${routed.reminder.label})`);
+    messages.push({
+      role: "user",
+      content: `<reminder-saved>Saved local reminder for ${routed.reminder.label} from now: "${routed.reminder.text}". Acknowledge casually in character.</reminder-saved>`,
+    });
+  }
+  if (routed.source?.startsWith("neural:")) {
+    metaNotes.push(routed.source.replace("neural:", "Routed · "));
+  }
+  if (routed.fact) {
+    await Store.addMemory(routed.fact);
+    metaNotes.push(`Saved: ${routed.fact}`);
+  }
+
+  try {
+    // Fire all routed tools concurrently in parallel via the TOOLS registry
+    const activeCalls = routed.calls.filter((c) => {
+      const tool = TOOL_MAP[c.id];
+      return tool && (!tool.requiresSearchToggle || searchToggle.checked);
+    });
+    if (activeCalls.length) {
+      const labels = activeCalls.map((c) => TOOL_MAP[c.id].label);
+      bubble.textContent = labels.length > 1 ? `Checking ${labels.join(" + ")}…` : `Checking ${labels[0]}…`;
+      const settled = await Promise.allSettled(
+        activeCalls.map((c) => TOOL_MAP[c.id].run(c.arg, routed.source))
+      );
+      const ctxBlocks = [];
+      for (let i = 0; i < settled.length; i++) {
+        const s = settled[i];
+        if (s.status === "rejected") {
+          metaNotes.push(`${activeCalls[i].id} err: ${s.reason?.message || s.reason}`);
+          continue;
+        }
+        const val = s.value;
+        if (!val) continue;
+        metaNotes.push(val.meta);
+        searchSources.push(...val.sources);
+        ctxBlocks.push(val.ctx);
+      }
+      if (ctxBlocks.length) {
+        messages.push({
+          role: "user",
+          content: ctxBlocks.join("\n\n") + "\nWeave these real results naturally and concisely into your reply.",
+        });
+      }
+    }
+
+    let reply = await window.PocketAdapter.generate(messages, {
+      onToken: (_, full) => {
+        bubble.textContent = full;
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      },
+    });
+
+    // Also handle model-initiated [[SEARCH: query]] tool call
+    const searchMatch = searchToggle.checked && !searchSources.length && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
+    if (searchMatch) {
+      const q = searchMatch[1].trim();
+      bubble.textContent = `Looking up "${q}"…`;
+      try {
+        const hits = await wikiSearch(q, 3);
+        searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
+        metaNotes.push(`Wikipedia · "${q}"`);
+        const ctx = hits.length
+          ? hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")
+          : "No results found.";
+        messages.push({ role: "assistant", content: reply });
+        messages.push({ role: "user", content: `<search-results query="${q}">\n${ctx}\n</search-results>\nAnswer concisely using these results.` });
+        reply = await window.PocketAdapter.generate(messages, {
+          onToken: (_, full) => {
+            bubble.textContent = full;
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          },
+        });
+      } catch (se) {
+        metaNotes.push(`search err: ${se.message}`);
+      }
+    }
+
+    // Handle [[REMEMBER: fact]] saves into IndexedDB
+    const rememberMatches = [...reply.matchAll(/\[\[REMEMBER:\s*([^\]]+)\]\]/gi)];
+    for (const rm of rememberMatches) {
+      const fact = rm[1].trim();
+      if (fact) {
+        await Store.addMemory(fact);
+        metaNotes.push(`Saved: ${fact}`);
+      }
+    }
+    const cleaned = reply
+      .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
+      .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
+      .trim();
+
+    const metaStr = metaNotes.join(" · ");
+    bubble.textContent = cleaned || reply;
+    renderMetaTag(bubble, metaStr, searchSources);
+    await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources);
+    if (rememberMatches.length || routed.fact) refreshMemories();
+    // Run background reflection quietly after reply finishes (every 16 new messages)
+    maybeReflect(false);
+  } catch (err) {
+    bubble.textContent = `Error: ${err.message}`;
+  } finally {
+    sendBtn.disabled = false;
+    input.focus();
+  }
+};
+
+// Auto-scroll to latest message when mobile keyboard resizes the layout viewport
+window.addEventListener("resize", () => {
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+});
+
+boot();

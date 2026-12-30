@@ -1,0 +1,166 @@
+import { Store, tx } from "./store.js";
+import { TOOLS, TOOL_MAP, extractDurableFact, extractReminder } from "./tools.js";
+
+const CHAT_PROTOTYPES = [
+  "hey how are you feeling today",
+  "I am bored just wanted to talk",
+  "haha that is funny tell me more",
+  "good morning just waking up",
+];
+
+const neuralRouter = {
+  pipe: null,
+  protoVecs: null,
+  loading: false,
+  ready: false,
+  async load() {
+    if (this.ready || this.loading) return;
+    const enabled = (await tx("meta", "readonly", (s) => s.get("neural_router"))) !== false;
+    if (!enabled) {
+      document.getElementById("routerStatus").textContent = "Basic mode";
+      return;
+    }
+    this.loading = true;
+    document.getElementById("routerStatus").textContent = "Warming up…";
+    try {
+      const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0");
+      this.pipe = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2", {
+        dtype: "q8",
+        device: "wasm",
+      });
+      this.protoVecs = {};
+      const banks = [...TOOLS.map((t) => [t.id, t.prototypes]), ["chat", CHAT_PROTOTYPES]];
+      for (const [intent, examples] of banks) {
+        const vecs = [];
+        for (const ex of examples) {
+          const out = await this.pipe(ex, { pooling: "mean", normalize: true });
+          vecs.push(Array.from(out.data));
+        }
+        this.protoVecs[intent] = vecs;
+      }
+      const stillOn = (await tx("meta", "readonly", (s) => s.get("neural_router"))) !== false;
+      if (!stillOn) {
+        document.getElementById("routerStatus").textContent = "Basic mode";
+        return;
+      }
+      this.ready = true;
+      document.getElementById("routerStatus").textContent = "Ready";
+      document.getElementById("routerStatus").className = "badge ok";
+    } catch {
+      document.getElementById("routerStatus").textContent = "Basic mode";
+    } finally {
+      this.loading = false;
+    }
+  },
+  async classify(text) {
+    if (!this.ready || !this.pipe) return null;
+    const out = await this.pipe(text, { pooling: "mean", normalize: true });
+    const q = Array.from(out.data);
+    let best = { intent: "chat", score: -1 };
+    for (const [intent, vecs] of Object.entries(this.protoVecs)) {
+      let maxSim = -1;
+      for (const v of vecs) {
+        let dot = 0;
+        for (let i = 0; i < q.length; i++) dot += q[i] * v[i];
+        if (dot > maxSim) maxSim = dot;
+      }
+      if (maxSim > best.score) best = { intent, score: maxSim };
+    }
+    return best;
+  },
+};
+window.PocketNeuralRouter = neuralRouter;
+
+window.PocketRouter = {
+  async route(userText, allMsgs) {
+    const calls = [];
+    for (const tool of TOOLS) {
+      const arg = tool.match(userText, allMsgs);
+      if (arg !== null && arg !== undefined) calls.push({ id: tool.id, arg });
+    }
+    const result = {
+      calls,
+      fact: extractDurableFact(userText),
+      reminder: extractReminder(userText),
+      source: "local",
+    };
+    const reflexUrl = await Store.getReflexUrl();
+    if (reflexUrl) {
+      try {
+        const r = await fetch(reflexUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: userText }),
+          signal: AbortSignal.timeout(1500),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          let applied = false;
+          if (Array.isArray(d?.calls)) { result.calls = d.calls; applied = true; }
+          else if (d?.searchQuery) { result.calls.push({ id: "wiki_search", arg: String(d.searchQuery) }); applied = true; }
+          if (d?.fact) { result.fact = String(d.fact); applied = true; }
+          if (applied) result.source = "reflex";
+        }
+      } catch {
+        // Silent fallback when offline/unreachable
+      }
+    }
+    // Dedupe calls by tool id
+    const seen = new Set();
+    result.calls = result.calls.filter((c) => c?.id && !seen.has(c.id) && TOOL_MAP[c.id] && seen.add(c.id));
+    if (!result.calls.length && !result.reminder && neuralRouter.ready) {
+      const decision = await neuralRouter.classify(userText);
+      if (decision && decision.score >= 0.42 && decision.intent !== "chat") {
+        const tool = TOOL_MAP[decision.intent];
+        const arg = tool?.neuralQuery?.(userText);
+        if (tool && arg !== null && arg !== undefined) {
+          result.calls.push({ id: tool.id, arg });
+          result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
+        }
+      }
+    }
+    return result;
+  },
+};
+
+
+// -----------------------------------------------------------------------
+// 4. Swappable Model Adapter (WebLLM default; swap for Olmicro-1.4B-1.58bit later)
+//    Contract: { ready, load(modelId, onProgress), generate(messages, { onToken, signal }) }
+// -----------------------------------------------------------------------
+const webllmAdapter = {
+  engine: null,
+  ready: false,
+  async load(modelId, onProgress) {
+    if (!("gpu" in navigator)) {
+      throw new Error("WebGPU is not available in this browser. Try Chrome/Edge desktop or recent Android Chrome.");
+    }
+    const { CreateMLCEngine } = await import("https://esm.run/@mlc-ai/web-llm");
+    this.engine = await CreateMLCEngine(modelId, {
+      initProgressCallback: (p) => onProgress?.(p.text || `${Math.round((p.progress || 0) * 100)}%`),
+    });
+    this.ready = true;
+  },
+  async generate(messages, { onToken, signal } = {}) {
+    const chunks = await this.engine.chat.completions.create({
+      messages,
+      stream: true,
+      temperature: 0.7,
+      max_tokens: 384,
+    });
+    let full = "";
+    for await (const chunk of chunks) {
+      if (signal?.aborted) break;
+      const delta = chunk.choices?.[0]?.delta?.content || "";
+      if (delta) {
+        full += delta;
+        onToken?.(delta, full);
+      }
+    }
+    return full;
+  },
+};
+window.PocketAdapter = webllmAdapter;
+
+
+export { neuralRouter, webllmAdapter };

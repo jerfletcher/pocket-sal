@@ -1,0 +1,347 @@
+import { Store, tokenize } from "./store.js";
+
+// -----------------------------------------------------------------------
+// 3. Keyless Wikipedia Search (CORS *, works from static GH Pages)
+// -----------------------------------------------------------------------
+async function fetchJson(url, ms = 5000) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(ms) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+const sanitizeCtx = (s) => String(s || "").replace(/\[\[(REMEMBER|SEARCH):/gi, "[$1:").replace(/<\/?[a-z]+-[a-z-]+>/gi, "");
+
+async function wikiSearch(query, limit = 3) {
+  const url =
+    "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*" +
+    `&srlimit=${limit}&srsearch=${encodeURIComponent(query)}`;
+  const data = await fetchJson(url);
+  const hits = data?.query?.search || [];
+  return hits.map((h) => ({
+    title: h.title,
+    snippet: sanitizeCtx(h.snippet.replace(/<[^>]+>/g, "")),
+    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}`,
+  }));
+}
+
+async function weatherByCoords(lat, lon, label = "Here") {
+  const w = await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`);
+  const cur = w?.current || {};
+  const temp = Math.round(cur.temperature_2m);
+  if (!Number.isFinite(temp)) return null;
+  const cond = WMO[cur.weather_code] || "mild";
+  const hi = Math.round(w?.daily?.temperature_2m_max?.[0]);
+  const lo = Math.round(w?.daily?.temperature_2m_min?.[0]);
+  const rain = w?.daily?.precipitation_probability_max?.[0];
+  const summary = `${label}: ${temp}°F, ${cond} (high ${hi}°F / low ${lo}°F, wind ${Math.round(cur.wind_speed_10m || 0)} mph${rain != null ? `, rain ${rain}%` : ""})`;
+  return {
+    title: `${label} ${temp}°F`,
+    snippet: sanitizeCtx(summary),
+    url: `https://open-meteo.com/`,
+  };
+}
+
+async function weatherLookup(city) {
+  if (city === "__GPS__") {
+    const c = await Store.getCoords();
+    if (!c) return null;
+    return weatherByCoords(c.lat, c.lon, "Nearby");
+  }
+  const geo = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(city)}`);
+  const hit = geo?.results?.[0];
+  if (!hit) return null;
+  const place = [hit.name, hit.admin1, hit.country_code].filter(Boolean).join(", ");
+  const w = await weatherByCoords(hit.latitude, hit.longitude, hit.name);
+  return w ? { ...w, snippet: w.snippet.replace(`${hit.name}:`, `${place}:`) } : null;
+}
+
+async function hnSearch(query, limit = 3) {
+  const url = query
+    ? `https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=${limit}&query=${encodeURIComponent(query)}`
+    : `https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=${limit}`;
+  const data = await fetchJson(url);
+  return (data?.hits || []).slice(0, limit).map((h) => ({
+    title: h.title || "HN story",
+    snippet: sanitizeCtx(`${h.title || ""} (${h.points ?? 0} pts, ${h.num_comments ?? 0} comments)`),
+    url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
+  }));
+}
+
+async function worldNewsSearch(limit = 4) {
+  const feed = "https://feeds.bbci.co.uk/news/world/rss.xml";
+  const data = await fetchJson(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed)}`);
+  return (data?.items || []).slice(0, limit).map((item) => ({
+    title: item.title || "Headline",
+    snippet: sanitizeCtx(`${item.title || ""} — ${(item.description || "").replace(/<[^>]+>/g, "").slice(0, 140)}`),
+    url: item.link || "https://www.bbc.com/news/world",
+  }));
+}
+
+async function tvSearch(query, limit = 3) {
+  const data = await fetchJson(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
+  return (data || []).slice(0, limit).map((item) => {
+    const s = item.show || {};
+    const desc = (s.summary || "").replace(/<[^>]+>/g, "").slice(0, 180);
+    const year = (s.premiered || "").slice(0, 4);
+    const rating = s.rating?.average ? `${s.rating.average}/10` : "";
+    const genres = (s.genres || []).join(", ");
+    const meta = [year, s.status, rating, genres].filter(Boolean).join(" · ");
+    return {
+      title: s.name || "Show",
+      snippet: sanitizeCtx(`${s.name}${meta ? ` (${meta})` : ""}: ${desc}`),
+      url: s.url || `https://www.tvmaze.com/`,
+    };
+  });
+}
+
+// -----------------------------------------------------------------------
+// 3b. Subtle ambient context: local time, elapsed gap, optional Open-Meteo weather
+// -----------------------------------------------------------------------
+let weatherCache = { city: "", text: "", ts: 0 };
+function resetWeatherCache() { weatherCache = { city: "", text: "", ts: 0 }; }
+const WMO = {
+  0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
+  45: "foggy", 48: "foggy", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+  61: "light rain", 63: "rain", 65: "heavy rain", 71: "light snow", 73: "snow",
+  75: "heavy snow", 80: "rain showers", 81: "rain showers", 95: "thunderstorms",
+};
+
+async function getWeatherLine() {
+  const coords = await Store.getCoords();
+  const city = await Store.getCity();
+  const cacheKey = coords && typeof coords.lat === "number" ? `gps:${coords.lat.toFixed(2)},${coords.lon.toFixed(2)}` : city;
+  if (!cacheKey) return "";
+  if (weatherCache.city === cacheKey && Date.now() - weatherCache.ts < 30 * 60 * 1000) {
+    return weatherCache.text;
+  }
+  try {
+    const w = coords && typeof coords.lat === "number" ? await weatherByCoords(coords.lat, coords.lon, "Nearby") : await weatherLookup(city);
+    const text = w ? w.snippet : "";
+    weatherCache = { city: cacheKey, text, ts: Date.now() };
+    return text;
+  } catch {
+    return "";
+  }
+}
+
+function formatGap(prevTs) {
+  if (!prevTs) return "just woke up";
+  const mins = Math.round((Date.now() - prevTs) / 60000);
+  if (mins < 5) return "just now";
+  if (mins < 60) return `${mins} minutes since last message`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 36) return `${hrs} hour${hrs === 1 ? "" : "s"} since last message`;
+  const days = Math.round(hrs / 24);
+  return `${days} days since last message`;
+}
+
+async function buildNowBlock(lastTs) {
+  const nowStr = new Date().toLocaleString(undefined, {
+    weekday: "short", month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit",
+  });
+  const gap = formatGap(lastTs);
+  const wx = await getWeatherLine();
+  return `\n\n<now>\ntime: ${nowStr}\ngap: ${gap}${wx ? `\nweather: ${wx}` : ""}\n</now>`;
+}
+
+
+// -----------------------------------------------------------------------
+// 3c. Pocket Router (System 1 reflex mirroring sal reflex)
+//     Optional LAN clef-flash endpoint + instant local heuristic fallback.
+// -----------------------------------------------------------------------
+function extractLookupQuery(userText, allMsgs) {
+  const explicit = /\b(look\s+up|look\s+about|search|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did)\b/i.test(userText);
+  if (!explicit) return "";
+  const cleaned = userText
+    .replace(/^(ok|hey|can you|please|go|just)\s+/i, "")
+    .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did|the|a|an|famous|one|about)\b/gi, " ")
+    .replace(/[^\w\s-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length >= 2) return cleaned;
+  const prevUser = allMsgs.slice(0, -1).reverse().find((m) => m.role === "user")?.content || "";
+  return prevUser.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
+}
+
+function extractReminder(userText) {
+  const m = userText.match(/\bremind\s+me\s+in\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\s+(?:to\s+)?(.+)/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 10);
+  const u = m[2].toLowerCase();
+  const mult = u.startsWith("h") ? 3600000 : u.startsWith("m") ? 60000 : 1000;
+  const text = m[3].replace(/[.!?]+$/, "").trim();
+  if (!n || !text) return null;
+  return { text, dueAt: Date.now() + n * mult, label: `${n}${u[0]}` };
+}
+
+function extractDurableFact(userText) {
+  const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i work (?:as|at|in)|i love|i hate|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n]{2,80})/i);
+  return m ? m[0].replace(/^remember(?: that)?\s+/i, "").trim() : "";
+}
+
+function extractWeatherCity(userText) {
+  const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+and\b|\s+or\b|\s+also\b)/i);
+  if (m) return m[1].trim();
+  if (/\b(weather|forecast|how hot|how cold|raining)\b/i.test(userText)) return "__DEFAULT__";
+  return "";
+}
+
+function extractHNQuery(userText) {
+  if (!/\b(hacker\s*news|hn\b|tech\s+news|ai\s+news|trending\s+in\s+tech|what'?s\s+trending)\b/i.test(userText)) return null;
+  const m = userText.match(/\b(?:about|on|for)\s+([A-Za-z0-9\s.-]{2,40}?)(?:[?.!,]|$)/i);
+  const q = m ? m[1].trim() : "";
+  if (!q || /^(hacker\s*news|hn|tech|tech\s*news|ai\s*news)$/i.test(q)) return "";
+  return q;
+}
+
+function extractWorldNews(userText) {
+  return /\b(world\s+news|in\s+the\s+news|latest\s+news|breaking\s+news|headlines|current\s+events|what'?s\s+happening\s+in\s+the\s+world)\b/i.test(userText);
+}
+
+function extractTVQuery(userText) {
+  if (/\b(favorite|best|popular|trending|good|new)\s+(tv\s+)?show(s)?\b/i.test(userText)) {
+    const m = userText.match(/\b(?:called|like|about)\s+([A-Za-z0-9\s:'&-]{2,35})/i);
+    return m ? m[1].trim() : "Severance";
+  }
+  const m = userText.match(/\b(?:tv\s+show|show|series|watching|watch|episode|tvmaze|recommend.*show)\s+(?:called\s+|about\s+|on\s+)?["']?([A-Za-z0-9\s:'&-]{2,45}?)["']?(?:[?.!,]|$|\s+good|\s+worth|\s+about)/i);
+  if (m) {
+    const q = m[1].replace(/^(a|an|the|any|some|that|this)\s+/i, "").trim();
+    if (q.length >= 2 && !/^(to|it|me|you|now|later|yet|ever|is|are|was)$/i.test(q)) return q;
+  }
+  return "";
+}
+
+
+// -----------------------------------------------------------------------
+// 3c. Declarative TOOLS registry + PocketRouter (System 1 decision engine)
+//     Add a new source by appending ONE object to TOOLS.
+//     PocketRouter, MiniLM prototypes, and Promise.allSettled all read it.
+// -----------------------------------------------------------------------
+const TOOLS = [
+  {
+    id: "weather",
+    label: "sky",
+    prototypes: [
+      "what is the weather forecast today",
+      "should I bring an umbrella or jacket outside",
+      "is it going to rain or snow later",
+      "how hot or cold is it outside right now",
+    ],
+    match: (t) => extractWeatherCity(t) || null,
+    neuralQuery: () => "__DEFAULT__",
+    async run(city) {
+      const coords = await Store.getCoords();
+      const target = city === "__DEFAULT__"
+        ? (coords && typeof coords.lat === "number" ? "__GPS__" : await Store.getCity())
+        : city;
+      if (!target) return null;
+      const w = await weatherLookup(target);
+      if (!w) return null;
+      return {
+        meta: target === "__GPS__" ? "Weather · Nearby" : `Weather · ${target}`,
+        sources: [{ title: w.title, url: w.url }],
+        ctx: `<weather-data>\n${w.snippet}\n</weather-data>`,
+      };
+    },
+  },
+  {
+    id: "hacker_news",
+    label: "tech news",
+    prototypes: [
+      "anything interesting or wild happening in tech news today",
+      "what is trending on hacker news right now",
+      "latest AI software startup news stories",
+      "what are developers talking about today",
+    ],
+    match: (t) => extractHNQuery(t),
+    neuralQuery: () => "",
+    async run(q) {
+      const hits = await hnSearch(q, 3);
+      if (!hits.length) return null;
+      return {
+        meta: `HN${q ? ` · "${q}"` : ""}`,
+        sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
+        ctx: `<hn-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</hn-results>`,
+      };
+    },
+  },
+  {
+    id: "world_news",
+    label: "headlines",
+    prototypes: [
+      "what is going on in the world news today",
+      "give me the latest headlines and breaking news",
+      "anything crazy happening globally right now",
+      "catch me up on current events",
+    ],
+    match: (t) => (extractWorldNews(t) ? true : null),
+    neuralQuery: () => true,
+    async run() {
+      const hits = await worldNewsSearch(4);
+      if (!hits.length) return null;
+      return {
+        meta: "BBC World",
+        sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
+        ctx: `<world-news>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</world-news>`,
+      };
+    },
+  },
+  {
+    id: "tv_show",
+    label: "show",
+    prototypes: [
+      "have you seen a good TV show or series lately",
+      "I am binge watching a great drama or sci-fi show",
+      "tell me about a television series and its episodes",
+      "recommend a TV show worth watching",
+    ],
+    match: (t) => extractTVQuery(t) || null,
+    neuralQuery: (t) => {
+      const kw = tokenize(t).filter((w) => !/^(been|bingeing|watching|great|good|show|shows|series|lately|seen|watch|recommend|drama)$/.test(w));
+      return kw.length ? kw.slice(0, 3).join(" ") : "Severance";
+    },
+    async run(q) {
+      const hits = await tvSearch(q, 3);
+      if (!hits.length) return null;
+      return {
+        meta: `TVMaze · "${q}"`,
+        sources: hits.map((h) => ({ title: h.title, url: h.url })),
+        ctx: `<tv-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</tv-results>`,
+      };
+    },
+  },
+  {
+    id: "wiki_search",
+    label: "wiki",
+    requiresSearchToggle: true,
+    prototypes: [
+      "who is that famous historical person or scientist",
+      "explain this real world topic fact or event",
+      "when did this happen and what are the details",
+      "look up factual background information about something",
+    ],
+    match: (t, msgs) =>
+      /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(t)
+        ? extractLookupQuery(t, msgs) || null
+        : null,
+    neuralQuery: (t) => {
+      const kw = tokenize(t);
+      return kw.length ? kw.slice(0, 4).join(" ") : null;
+    },
+    async run(q, source) {
+      const hits = await wikiSearch(q, 3);
+      if (!hits.length) return null;
+      return {
+        meta: `${source === "reflex" ? "Reflex · " : ""}Wikipedia · "${q}"`,
+        sources: hits.map((h) => ({ title: h.title, url: h.url })),
+        ctx: `<search-results query="${q}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`,
+      };
+    },
+  },
+];
+const TOOL_MAP = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
+window.PocketTools = TOOLS;
+
+
+export { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, weatherLookup, extractDurableFact, extractReminder, resetWeatherCache };
