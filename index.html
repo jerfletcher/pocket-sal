@@ -368,8 +368,16 @@
           if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id", autoIncrement: true });
           if (!db.objectStoreNames.contains("reminders")) db.createObjectStore("reminders", { keyPath: "id", autoIncrement: true });
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => db.close();
+          resolve(db);
+        };
         req.onerror = () => reject(req.error);
+        req.onblocked = () => {
+          const s = document.getElementById("status");
+          if (s) s.textContent = "Close other tabs & refresh";
+        };
       });
     }
 
@@ -682,10 +690,14 @@
     }
 
     function extractTVQuery(userText) {
+      if (/\b(favorite|best|popular|trending|good|new)\s+(tv\s+)?show(s)?\b/i.test(userText)) {
+        const m = userText.match(/\b(?:called|like|about)\s+([A-Za-z0-9\s:'&-]{2,35})/i);
+        return m ? m[1].trim() : "Severance";
+      }
       const m = userText.match(/\b(?:tv\s+show|show|series|watching|watch|episode|tvmaze|recommend.*show)\s+(?:called\s+|about\s+|on\s+)?["']?([A-Za-z0-9\s:'&-]{2,45}?)["']?(?:[?.!,]|$|\s+good|\s+worth|\s+about)/i);
       if (m) {
         const q = m[1].replace(/^(a|an|the|any|some|that|this)\s+/i, "").trim();
-        if (q.length >= 2 && !/^(to|it|me|you|now|later|yet|ever)$/i.test(q)) return q;
+        if (q.length >= 2 && !/^(to|it|me|you|now|later|yet|ever|is|are|was)$/i.test(q)) return q;
       }
       return "";
     }
