@@ -463,6 +463,13 @@ $("importFile").onchange = async (e) => {
   appendBubble("meta", "Backup imported.");
 };
 
+function cleanDisplay(text) {
+  return (text || "")
+    .replace(/\[\[(?:REMEMBER|NAME|PERSONA|SEARCH|CALC):\s*[^\]]+\]\]/gi, "")
+    .replace(/^["“\s]+|["”\s]+$/g, "")
+    .trim();
+}
+
 $("composer").onsubmit = async (e) => {
   e.preventDefault();
   if (!window.PocketAdapter.ready) return;
@@ -570,7 +577,7 @@ $("composer").onsubmit = async (e) => {
 
     let reply = await window.PocketAdapter.generate(messages, {
       onToken: (_, full) => {
-        bubble.textContent = full;
+        bubble.textContent = cleanDisplay(full) || "…";
         messagesEl.scrollTop = messagesEl.scrollHeight;
       },
     });
@@ -633,11 +640,7 @@ $("composer").onsubmit = async (e) => {
       });
       reply = await window.PocketAdapter.generate(messages, {
         onToken: (_, full) => {
-          bubble.textContent = full
-            .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
-            .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
-            .replace(/\[\[CALC:\s*[^\]]+\]\]/gi, "")
-            .trim() || "…";
+          bubble.textContent = cleanDisplay(full) || "…";
           messagesEl.scrollTop = messagesEl.scrollHeight;
         },
       });
