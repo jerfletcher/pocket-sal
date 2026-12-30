@@ -50,22 +50,30 @@
           <option value="Qwen3.5-2B-q4f16_1-MLC">Qwen 3.5 2B · sharpest, heaviest</option>
         </select>
         <label class="toggle" style="margin-top:8px;">
-          <input id="searchToggle" type="checkbox" checked /> Allow Wikipedia lookup
-        </label>
-        <label class="toggle" style="margin-top:4px;">
           <input id="thinkingToggle" type="checkbox" /> Thinking mode (slower, shows reasoning)
         </label>
+        <label class="toggle" style="margin-top:2px;">
+          <input id="routerToggle" type="checkbox" checked /> Smart intent router (MiniLM WASM)
+        </label>
+        <span id="routerStatus" class="badge" style="margin-top:2px;">Idle until loaded</span>
       </section>
+
       <section>
-        <h2>Character Persona (pinned)</h2>
+        <h2>Tools</h2>
+        <div id="toolsList" class="mem-list"></div>
+      </section>
+
+      <section>
+        <h2>Persona</h2>
         <textarea id="personaInput"></textarea>
-        <div class="row" style="margin-top:6px;">
+        <div class="row" style="margin-top:8px;">
           <button id="savePersonaBtn" style="flex:1;">Save Persona</button>
+          <button id="reflectNowBtn" style="flex:1;">Journal Now</button>
         </div>
       </section>
 
       <section>
-        <h2>Local Memory (<span id="memCount">0</span>)</h2>
+        <h2>Memory (<span id="memCount">0</span>)</h2>
         <div class="row" style="margin-bottom:8px;">
           <input id="newMemInput" type="text" placeholder="Add a fact to remember..." />
           <button id="addMemBtn">Add</button>
@@ -74,58 +82,39 @@
       </section>
 
       <section>
-        <h2>Reminders &amp; Notifications</h2>
+        <h2>Location &amp; Reminders</h2>
         <div class="row">
-          <button id="notifBtn" style="flex:1;">Enable Notifications</button>
-        </div>
-        <div id="reminderList" class="mem-list" style="margin-top:8px;"></div>
-        <p class="badge" style="margin:6px 0 0;">Best-effort while tab/app is open; overdue reminders catch up when you reopen.</p>
-      </section>
-
-      <section>
-        <h2>Smart Lookup</h2>
-        <label class="toggle" style="margin-bottom:8px;">
-          <input id="routerToggle" type="checkbox" checked /> Smarter intent detection
-        </label>
-        <span id="routerStatus" class="badge" style="margin-bottom:8px;">Warming up…</span>
-        <input id="reflexUrlInput" type="text" placeholder="Optional custom router URL" style="width:100%;" />
-        <div class="row" style="margin-top:6px;">
-          <button id="saveReflexBtn" style="flex:1;">Save</button>
-          <button id="reflectNowBtn" style="flex:1;">Journal Now</button>
-        </div>
-        <div class="row" style="margin-top:6px;">
-          <button id="abEvalBtn" style="flex:1;">Run A/B Eval (raw vs me)</button>
-        </div>
-      </section>
-
-      <section>
-        <h2>Weather</h2>
-        <div class="row">
-          <input id="cityInput" type="text" placeholder="City (or use GPS)" />
+          <input id="cityInput" type="text" placeholder="Default city (or GPS)" />
           <button id="saveCityBtn">Save</button>
         </div>
-        <div class="row" style="margin-top:6px;">
-          <button id="gpsBtn" style="flex:1;">Use my location</button>
+        <div class="row" style="margin-top:8px;">
+          <button id="gpsBtn" style="flex:1;">Use GPS</button>
+          <button id="notifBtn" style="flex:1;">Notifications</button>
         </div>
+        <div id="reminderList" class="mem-list" style="margin-top:8px;"></div>
       </section>
 
       <section>
-        <h2>Data (100% On-Device)</h2>
-        <div class="row">
+        <h2>Advanced &amp; Data</h2>
+        <input id="reflexUrlInput" type="text" placeholder="Optional custom router URL" style="width:100%;" />
+        <div class="row" style="margin-top:8px;">
+          <button id="saveReflexBtn" style="flex:1;">Save URL</button>
+          <button id="abEvalBtn" style="flex:1;">Run A/B Eval</button>
+        </div>
+        <div class="row" style="margin-top:8px;">
           <button id="exportBtn" style="flex:1;">Export JSON</button>
           <button id="importBtn" style="flex:1;">Import JSON</button>
           <input id="importFile" type="file" accept="application/json" style="display:none;" />
         </div>
-        <div class="row" style="margin-top:6px;">
+        <div class="row" style="margin-top:8px;">
           <button id="clearChatBtn" style="flex:1;">Clear Chat</button>
           <button id="clearMemBtn" style="flex:1;">Clear Memory</button>
         </div>
-        <div class="row" style="margin-top:6px;">
+        <div class="row" style="margin-top:8px;">
           <button id="resetAllBtn" style="flex:1;color:var(--err);">Reset Everything</button>
         </div>
         <p class="badge" style="margin:8px 0 0;">
-          All personas, memories, and chats stay in IndexedDB. Model weights cache in browser storage.
-          Engine runs behind a swappable <code>adapter.generate()</code> interface for future custom models (e.g. Olmicro-1.4B-1.58bit).
+          100% on-device storage &amp; weights. Swappable <code>PocketAdapter</code> runtime.
         </p>
       </section>
     </aside>

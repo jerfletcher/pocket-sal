@@ -1,5 +1,5 @@
 import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages } from "./store.js";
-import { TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
+import { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { neuralRouter, webllmAdapter } from "./router.js";
 import { runBrowserAB, formatABReport } from "./eval_browser.js";
 
@@ -162,7 +162,48 @@ const modelSelect = $("modelSelect");
 const personaInput = $("personaInput");
 const memListEl = $("memList");
 const memCountEl = $("memCount");
-const searchToggle = $("searchToggle");
+// Programmatic Tools toggles generated directly from the TOOLS registry
+function getDisabledTools() {
+  try { return new Set(JSON.parse(localStorage.getItem("pocket_tools_off") || "[]")); }
+  catch { return new Set(); }
+}
+function isToolEnabled(id) {
+  return !getDisabledTools().has(id);
+}
+function renderToolsSettings() {
+  const host = $("toolsList");
+  if (!host) return;
+  const off = getDisabledTools();
+  host.innerHTML = "";
+  for (const t of TOOLS) {
+    const label = document.createElement("label");
+    label.className = "mem-item";
+    label.style.cursor = "pointer";
+    const info = document.createElement("div");
+    info.style.cssText = "display:flex;flex-direction:column;gap:2px;min-width:0;";
+    const title = document.createElement("span");
+    title.textContent = t.title || t.label || t.id;
+    title.style.fontWeight = "500";
+    const desc = document.createElement("span");
+    desc.className = "badge";
+    desc.textContent = t.desc || t.id;
+    info.append(title, desc);
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !off.has(t.id);
+    cb.style.cssText = "width:18px;height:18px;accent-color:var(--accent);flex-shrink:0;";
+    cb.onchange = () => {
+      const next = getDisabledTools();
+      if (cb.checked) next.delete(t.id);
+      else next.add(t.id);
+      localStorage.setItem("pocket_tools_off", JSON.stringify([...next]));
+    };
+    label.append(info, cb);
+    host.appendChild(label);
+  }
+}
+renderToolsSettings();
+
 const thinkingToggle = $("thinkingToggle");
 if (thinkingToggle) {
   thinkingToggle.checked = localStorage.getItem("pocket_thinking") === "1";
@@ -648,7 +689,7 @@ $("composer").onsubmit = async (e) => {
     const activeCalls = routed.calls.filter((c) => {
       const tool = TOOL_MAP[c.id];
       if (!tool) return false;
-      if (tool.requiresSearchToggle && !searchToggle.checked) return false;
+      if (!isToolEnabled(tool.id)) return false;
       if (isOffline && tool.id !== "math") {
         metaNotes.push("Offline · using memory");
         return false;
@@ -704,8 +745,8 @@ $("composer").onsubmit = async (e) => {
     // Lets a non-thinking 1B model verify numbers/facts step-by-step without infinite loops.
     const MAX_STEPS = 2;
     for (let step = 0; step < MAX_STEPS; step++) {
-      const calcMatch = reply.match(/\[\[CALC:\s*([^\]]+)\]\]/i);
-      const searchMatch = searchToggle.checked && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
+      const calcMatch = isToolEnabled("math") && reply.match(/\[\[CALC:\s*([^\]]+)\]\]/i);
+      const searchMatch = isToolEnabled("wiki_search") && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
       if (!calcMatch && !searchMatch) break;
 
       const stepCtx = [];

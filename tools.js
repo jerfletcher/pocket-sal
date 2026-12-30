@@ -330,6 +330,8 @@ const TOOLS = [
   {
     id: "math",
     label: "math",
+    title: "Calculator",
+    desc: "Exact arithmetic & percentages",
     prototypes: [
       "calculate this math equation or percentage",
       "how much is a tip on a bill",
@@ -352,6 +354,8 @@ const TOOLS = [
   {
     id: "weather",
     label: "sky",
+    title: "Weather",
+    desc: "Open-Meteo 5-day forecast",
     prototypes: [
       "what is the weather forecast today",
       "what is the current temperature in degrees right now",
@@ -379,6 +383,8 @@ const TOOLS = [
   {
     id: "hacker_news",
     label: "tech news",
+    title: "Hacker News",
+    desc: "Trending tech & AI stories",
     prototypes: [
       "anything interesting or wild happening in tech news today",
       "what is trending on hacker news right now",
@@ -400,6 +406,8 @@ const TOOLS = [
   {
     id: "world_news",
     label: "headlines",
+    title: "World News",
+    desc: "BBC World headlines",
     prototypes: [
       "what is going on in the world news today",
       "give me the latest headlines and breaking news",
@@ -421,6 +429,8 @@ const TOOLS = [
   {
     id: "tv_show",
     label: "show",
+    title: "TV Shows",
+    desc: "TVMaze series lookup",
     prototypes: [
       "have you seen a good TV show or series lately",
       "I am binge watching a great drama or sci-fi show",
@@ -445,6 +455,8 @@ const TOOLS = [
   {
     id: "wiki_search",
     label: "wiki",
+    title: "Wikipedia",
+    desc: "Factual encyclopedic lookup",
     requiresSearchToggle: true,
     prototypes: [
       "who wrote this book or novel",
