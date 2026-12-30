@@ -257,14 +257,15 @@ aside section {
   text-align: center;
 }
 .msg .tag {
+  display: none;
   font-size: 11px;
   color: var(--tag-muted);
   margin-top: 6px;
-  display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
 }
+.msg.show-detail .tag { display: flex; }
 .msg .tag a {
   color: var(--tag-link);
   text-decoration: none;

@@ -344,6 +344,12 @@ function appendBubble(role, content, meta = "", sources = [], msgId = null) {
   if (msgId != null) div.dataset.msgId = String(msgId);
   div.textContent = content;
   renderMetaTag(div, meta, sources);
+  if (role === "assistant") {
+    div.addEventListener("click", (e) => {
+      if (e.target.closest("a")) return;
+      div.classList.toggle("show-detail");
+    });
+  }
   messagesEl.appendChild(div);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return div;
@@ -797,18 +803,14 @@ $("composer").onsubmit = async (e) => {
   let searchSources = [];
   if (relevant.length) {
     metaNotes.push(`${relevant.length} mem`);
-    setActivity(`Memory · loaded ${relevant.length}`);
+    setActivity(`Remembered ${relevant.length} thing${relevant.length > 1 ? "s" : ""}`);
   }
   if (topicShifted) {
-    metaNotes.push("new topic");
-    setActivity("Topic shifted · pruned old history");
+    setActivity("Fresh topic");
   }
   if (recalled.length) {
     metaNotes.push(`${recalled.length} recall`);
-    setActivity(`Recalled ${recalled.length} past turn${recalled.length > 1 ? "s" : ""}`);
-  }
-  if (routed.source?.startsWith("neural:")) {
-    setActivity(`Routed · ${routed.source.replace("neural:", "")}`);
+    setActivity(`Looked back at ${recalled.length} earlier turn${recalled.length > 1 ? "s" : ""}`);
   }
   if (routed.reminder) {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
@@ -842,7 +844,11 @@ $("composer").onsubmit = async (e) => {
     });
     if (activeCalls.length) {
       const labels = activeCalls.map((c) => TOOL_MAP[c.id].label);
-      setActivity(labels.length > 1 ? `Checking ${labels.join(" + ")}…` : `Checking ${labels[0]}…`);
+      setActivity(
+        labels.length > 1
+          ? `Running ${labels.length} checks (${labels.join(", ")})…`
+          : labels[0] === "the math" ? "Doing the math…" : `Checking ${labels[0]}…`
+      );
       const settled = await Promise.allSettled(
         activeCalls.map((c) => TOOL_MAP[c.id].run(c.arg, routed.source))
       );
@@ -858,7 +864,7 @@ $("composer").onsubmit = async (e) => {
         metaNotes.push(val.meta);
         searchSources.push(...val.sources);
         ctxBlocks.push(val.ctx);
-        setActivity(`Loaded · ${val.meta}`);
+        setActivity(`Got ${val.meta}`);
       }
       if (ctxBlocks.length) {
         messages.push({
@@ -870,6 +876,7 @@ $("composer").onsubmit = async (e) => {
       }
     }
 
+    const genStart = performance.now();
     setActivity("Writing…");
     let reply = await window.PocketAdapter.generate(messages, {
       onToken: (_, full) => {
@@ -991,6 +998,10 @@ $("composer").onsubmit = async (e) => {
       }
     }
     const cleaned = cleanDisplay(reply);
+    const elapsedSec = Math.max(0.1, (performance.now() - genStart) / 1000);
+    const estTokens = Math.max(1, Math.round((reply || "").trim().split(/\s+/).length * 1.3));
+    const tps = Math.round(estTokens / elapsedSec);
+    metaNotes.push(`${elapsedSec.toFixed(1)}s · ${tps} tok/s`);
 
     const metaStr = metaNotes.join(" · ");
     const outBubble = ensureBubble();

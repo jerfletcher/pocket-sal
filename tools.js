@@ -330,7 +330,7 @@ function extractTVQuery(userText) {
 const TOOLS = [
   {
     id: "math",
-    label: "math",
+    label: "the math",
     title: "Calculator",
     desc: "Exact arithmetic & percentages",
     prototypes: [
@@ -354,7 +354,7 @@ const TOOLS = [
   },
   {
     id: "weather",
-    label: "sky",
+    label: "the weather",
     title: "Weather",
     desc: "Open-Meteo 5-day forecast",
     prototypes: [
@@ -383,7 +383,7 @@ const TOOLS = [
   },
   {
     id: "hacker_news",
-    label: "tech news",
+    label: "Hacker News",
     title: "Hacker News",
     desc: "Trending tech & AI stories",
     prototypes: [
@@ -406,7 +406,7 @@ const TOOLS = [
   },
   {
     id: "world_news",
-    label: "headlines",
+    label: "BBC News",
     title: "World News",
     desc: "BBC World headlines",
     prototypes: [
@@ -429,7 +429,7 @@ const TOOLS = [
   },
   {
     id: "tv_show",
-    label: "show",
+    label: "TV shows",
     title: "TV Shows",
     desc: "TVMaze series lookup",
     prototypes: [
@@ -455,7 +455,7 @@ const TOOLS = [
   },
   {
     id: "wiki_search",
-    label: "wiki",
+    label: "Wikipedia",
     title: "Wikipedia",
     desc: "Factual encyclopedic lookup",
     requiresSearchToggle: true,
