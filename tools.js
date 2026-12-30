@@ -10,7 +10,12 @@ async function fetchJson(url, ms = CONFIG.fetchTimeoutMs) {
   return res.json();
 }
 
-const sanitizeCtx = (s) => String(s || "").replace(/\[\[(REMEMBER|SEARCH):/gi, "[$1:").replace(/<\/?[a-z]+-[a-z-]+>/gi, "");
+// Strip ALL control tags ([[...]]) and <think> markers from untrusted web/RSS/API text
+const sanitizeCtx = (s) => String(s || "")
+  .replace(/\[\[[\s\S]*?\]\]/g, "")
+  .replace(/<\/?think>/gi, "")
+  .replace(/<\/?[a-z]+-[a-z-]+>/gi, "")
+  .trim();
 
 async function wikiSearch(query, limit = 3) {
   const url =
@@ -312,7 +317,7 @@ function extractWorldNews(userText) {
 function extractTVQuery(userText) {
   if (/\b(favorite|best|popular|trending|good|new)\s+(tv\s+)?show(s)?\b/i.test(userText)) {
     const m = userText.match(/\b(?:called|like|about)\s+([A-Za-z0-9\s:'&-]{2,35})/i);
-    return m ? m[1].trim() : "Severance";
+    return m ? m[1].trim() : "";
   }
   const m = userText.match(/\b(?:tv\s+show|show|series|watching|watch|episode|tvmaze|recommend.*show)\s+(?:called\s+|about\s+|on\s+)?["']?([A-Za-z0-9\s:'&-]{2,45}?)["']?(?:[?.!,]|$|\s+good|\s+worth|\s+about)/i);
   if (m) {
@@ -328,8 +333,29 @@ function extractTVQuery(userText) {
 //     Add a new source by appending ONE object to TOOLS.
 //     PocketRouter, MiniLM prototypes, and Promise.allSettled all read it.
 // -----------------------------------------------------------------------
+function isPrivateHost(hostname) {
+  const h = (hostname || "").toLowerCase();
+  return (
+    h === "localhost" ||
+    h.endsWith(".local") ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^169\.254\./.test(h) ||
+    h === "0.0.0.0" ||
+    h === "::1"
+  );
+}
+
 async function fetchPageExcerpt(url, maxChars = 1200) {
   if (!/^https?:\/\//i.test(url || "")) return null;
+  try {
+    const u = new URL(url);
+    if (isPrivateHost(u.hostname)) return null;
+  } catch {
+    return null;
+  }
   const res = await fetch(`https://r.jina.ai/${url}`, {
     signal: AbortSignal.timeout(Math.max(6000, CONFIG.fetchTimeoutMs)),
   });
@@ -429,7 +455,7 @@ const TOOLS = [
       return {
         meta: `HN${q ? ` · "${q}"` : ""}`,
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `Top Hacker News stories right now (clickable links appear automatically below your reply — do not write URLs):\n${hits.map((h) => `- ${h.title}`).join("\n")}`,
+        ctx: `Top Hacker News stories right now (clickable links appear automatically below your reply — do not write URLs):\n${hits.map((h) => `- ${sanitizeCtx(h.title)}`).join("\n")}`,
       };
     },
   },
@@ -586,7 +612,7 @@ const TOOLS = [
       return {
         meta: `${source === "reflex" ? "Reflex · " : ""}Wikipedia · "${q}"`,
         sources: hits.map((h) => ({ title: h.title, url: h.url })),
-        ctx: `Wikipedia info for "${q}":\n${hits.map((h) => `- ${h.title}: ${h.snippet.slice(0, 150)}`).join("\n")}`,
+        ctx: `Lookup results for "${q}":\n${hits.map((h) => `- ${sanitizeCtx(h.title)}: ${h.snippet.slice(0, 150)}`).join("\n")}`,
       };
     },
   },
