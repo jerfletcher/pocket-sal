@@ -13,9 +13,9 @@
   <header>
     <div class="brand">
       <div class="avatar">·</div>
-      <div>
+      <div class="brand-title-row">
         <h1 id="brandTitle">Pocket SAL</h1>
-        <span id="status" class="badge">Offline until loaded</span>
+        <span id="status" class="status-dot" title="Idle" aria-label="Status"></span>
       </div>
     </div>
     <div class="controls">
@@ -25,12 +25,17 @@
     </div>
   </header>
 
-  <div id="progressBar"></div>
-
   <div class="layout">
     <main>
       <div id="messages"></div>
-      <div id="activityStrip" aria-live="polite"></div>
+      <div id="activityStrip" aria-live="polite">
+        <button id="activityHead" type="button" aria-expanded="false">
+          <span class="act-spinner" aria-hidden="true"></span>
+          <span id="activityText" class="act-text"></span>
+          <span id="activityChevron" class="act-chevron" aria-hidden="true">▴</span>
+        </button>
+        <div id="activityLog"></div>
+      </div>
       <form id="composer">
         <input id="promptInput" type="text" placeholder="Text something..." autocomplete="off" />
         <button id="sendBtn" class="primary" type="submit" disabled>Send</button>

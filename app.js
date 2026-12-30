@@ -169,7 +169,6 @@ setInterval(checkDueReminders, 10000);
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages");
 const statusEl = $("status");
-const progressEl = $("progressBar");
 const sendBtn = $("sendBtn");
 const loadBtn = $("loadBtn");
 const modelSelect = $("modelSelect");
@@ -248,21 +247,65 @@ if (thinkingToggle) {
 }
 syncThinkingVisibility();
 const activityStrip = $("activityStrip");
+const activityHead = $("activityHead");
+const activityText = $("activityText");
+const activityLogEl = $("activityLog");
+let activityLines = [];
 
-function setActivity(text) {
-  if (!activityStrip) return;
+if (activityHead) {
+  activityHead.onclick = () => {
+    const exp = activityStrip.classList.toggle("expanded");
+    activityHead.setAttribute("aria-expanded", String(exp));
+  };
+}
+
+function setStatusDot(state, label) {
+  if (!statusEl) return;
+  statusEl.className = `status-dot${state && state !== "idle" ? ` ${state}` : ""}`;
+  statusEl.title = label || state || "Idle";
+}
+
+function resetActivityLog() {
+  activityLines = [];
+  if (activityLogEl) activityLogEl.innerHTML = "";
+}
+
+function renderActivityLog() {
+  if (!activityLogEl) return;
+  activityLogEl.innerHTML = "";
+  for (const line of activityLines) {
+    const div = document.createElement("div");
+    div.className = "act-line";
+    div.textContent = line;
+    activityLogEl.appendChild(div);
+  }
+  activityLogEl.scrollTop = activityLogEl.scrollHeight;
+}
+
+function setActivity(text, { log = true, busy = true } = {}) {
+  if (!activityStrip || !activityText) return;
   if (!text) {
-    activityStrip.innerHTML = "";
-    activityStrip.classList.remove("active");
-  } else {
-    let span = activityStrip.querySelector(".act-text");
-    if (!span) {
-      span = document.createElement("span");
-      span.className = "act-text";
-      activityStrip.appendChild(span);
+    activityText.textContent = "";
+    activityStrip.classList.remove("active", "expanded", "idle");
+    activityHead?.setAttribute("aria-expanded", "false");
+    return;
+  }
+  activityText.textContent = text;
+  activityStrip.classList.add("active");
+  activityStrip.classList.toggle("idle", !busy);
+  if (log) {
+    const last = activityLines[activityLines.length - 1];
+    if (last !== text) {
+      if (text.startsWith("Thinking · ") && last?.startsWith("Thinking · ")) {
+        activityLines[activityLines.length - 1] = text;
+      } else if (/^Downloading… \d+%$/.test(text) && /^Downloading… \d+%$/.test(last || "")) {
+        activityLines[activityLines.length - 1] = text;
+      } else {
+        activityLines.push(text);
+        if (activityLines.length > 25) activityLines.shift();
+      }
+      renderActivityLog();
     }
-    span.textContent = text;
-    activityStrip.classList.add("active");
   }
 }
 
@@ -270,11 +313,6 @@ function extractThink(text) {
   const m = (text || "").match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
   if (!m) return "";
   return m[1].replace(/\s+/g, " ").trim().slice(-240);
-}
-
-function setTyping(bubble) {
-  bubble.innerHTML = `<span class="typing" aria-label="typing"><span></span><span></span><span></span></span>`;
-  messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
 function renderMetaTag(div, meta, sources = []) {
@@ -371,26 +409,21 @@ async function startApp() {
   $("welcomeCard")?.remove();
   loadBtn.style.display = "none";
   sendBtn.disabled = true;
+  resetActivityLog();
+  setStatusDot("busy", "Loading model…");
+  setActivity("Waking up…");
   neuralRouter.load();
-  progressEl.style.display = "block";
-  progressEl.textContent = "Stretching and waking up… (first time takes a minute)";
-  statusEl.className = "badge";
-  statusEl.textContent = "Waking up…";
   try {
     await window.PocketAdapter.load(modelSelect.value, (txt) => {
       const pct = txt.match(/(\d+(?:\.\d+)?)%/);
-      progressEl.textContent = pct
-        ? `Getting cozy… ${Math.round(parseFloat(pct[1]))}%`
-        : "Almost here…";
+      setActivity(pct ? `Downloading… ${Math.round(parseFloat(pct[1]))}%` : "Loading model…");
     });
-    progressEl.style.display = "none";
-    statusEl.className = "badge ok";
-    statusEl.textContent = "Here";
+    setStatusDot("ok", "Ready");
     const existing = await Store.listMessages();
     if (!existing.length) {
       const persona = await Store.getPersona();
-      const wakeBubble = appendBubble("assistant", "");
-      setTyping(wakeBubble);
+      setActivity("Writing greeting…");
+      let wakeBubble = null;
       const opening = await window.PocketAdapter.generate(
         [
           { role: "system", content: persona },
@@ -399,20 +432,24 @@ async function startApp() {
         {
           onToken: (_, full) => {
             const txt = cleanDisplay(full);
-            if (txt) wakeBubble.textContent = txt;
-            else setTyping(wakeBubble);
-            messagesEl.scrollTop = messagesEl.scrollHeight;
+            if (txt) {
+              if (!wakeBubble) wakeBubble = appendBubble("assistant", "");
+              wakeBubble.textContent = txt;
+              messagesEl.scrollTop = messagesEl.scrollHeight;
+            }
           },
         }
       );
-      wakeBubble.textContent = cleanDisplay(opening) || "Hey, I'm finally up. What kind of day are we having?";
-      await Store.addMessage("assistant", wakeBubble.textContent, "");
+      const finalOpen = cleanDisplay(opening) || "Hey, I'm finally up. What kind of day are we having?";
+      if (!wakeBubble) wakeBubble = appendBubble("assistant", finalOpen);
+      else wakeBubble.textContent = finalOpen;
+      await Store.addMessage("assistant", finalOpen, "");
     }
+    setActivity("");
     sendBtn.disabled = false;
   } catch (err) {
-    progressEl.style.display = "none";
-    statusEl.className = "badge err";
-    statusEl.textContent = "Couldn't wake up";
+    setActivity("");
+    setStatusDot("err", "Couldn't wake up");
     appendBubble("meta", err.message);
     loadBtn.style.display = "inline-block";
   } finally {
@@ -476,13 +513,13 @@ function showWelcomeCard() {
     neuralRouter.load();
     startApp();
   };
-  statusEl.className = "badge";
-  statusEl.textContent = "Ready to download";
+  setStatusDot("idle", "Ready to download");
 }
 
 async function boot() {
   try {
-    statusEl.textContent = "Opening storage…";
+    setStatusDot("busy", "Opening storage…");
+    setActivity("Opening storage…");
     const savedName = await Store.getName();
     if (savedName && $("brandTitle")) $("brandTitle").textContent = savedName;
     personaInput.value = await Store.getPersona();
@@ -510,16 +547,17 @@ async function boot() {
       neuralRouter.load();
       startApp();
     } else if (!history.length) {
+      setActivity("");
       showWelcomeCard();
     } else {
+      setActivity("");
       loadBtn.textContent = "Load model";
       loadBtn.style.display = "inline-flex";
-      statusEl.className = "badge";
-      statusEl.textContent = "Tap Load to start";
+      setStatusDot("idle", "Tap Load to start");
     }
   } catch (err) {
-    statusEl.className = "badge err";
-    statusEl.textContent = "Couldn't boot";
+    setActivity("");
+    setStatusDot("err", "Couldn't boot");
     appendBubble("meta", `Startup error: ${err?.message || err}`);
     loadBtn.style.display = "inline-block";
   }
@@ -749,8 +787,12 @@ $("composer").onsubmit = async (e) => {
     ...history,
   ];
 
-  const bubble = appendBubble("assistant", "");
-  setTyping(bubble);
+  let bubble = null;
+  const ensureBubble = () => {
+    if (!bubble) bubble = appendBubble("assistant", "");
+    return bubble;
+  };
+  resetActivityLog();
   let metaNotes = [];
   let searchSources = [];
   if (relevant.length) metaNotes.push(`${relevant.length} mem`);
@@ -826,11 +868,10 @@ $("composer").onsubmit = async (e) => {
         const think = extractThink(full);
         const txt = cleanDisplay(full);
         if (txt) {
-          bubble.textContent = txt;
+          ensureBubble().textContent = txt;
           setActivity("Writing…");
-        } else {
-          setTyping(bubble);
-          if (think) setActivity(`Thinking · ${think}`);
+        } else if (think) {
+          setActivity(`Thinking · ${think}`);
         }
         messagesEl.scrollTop = messagesEl.scrollHeight;
       },
@@ -898,11 +939,10 @@ $("composer").onsubmit = async (e) => {
           const think = extractThink(full);
           const txt = cleanDisplay(full);
           if (txt) {
-            bubble.textContent = txt;
+            ensureBubble().textContent = txt;
             setActivity("Writing…");
-          } else {
-            setTyping(bubble);
-            if (think) setActivity(`Thinking · ${think}`);
+          } else if (think) {
+            setActivity(`Thinking · ${think}`);
           }
           messagesEl.scrollTop = messagesEl.scrollHeight;
         },
@@ -945,15 +985,16 @@ $("composer").onsubmit = async (e) => {
     const cleaned = cleanDisplay(reply);
 
     const metaStr = metaNotes.join(" · ");
-    bubble.textContent = cleaned || reply;
-    renderMetaTag(bubble, metaStr, searchSources);
+    const outBubble = ensureBubble();
+    outBubble.textContent = cleaned || reply;
+    renderMetaTag(outBubble, metaStr, searchSources);
     const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources);
-    if (assistantMsgId != null) bubble.dataset.msgId = String(assistantMsgId);
+    if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
     // Run background reflection quietly after reply finishes (every 16 new messages)
     maybeReflect(false);
   } catch (err) {
-    bubble.textContent = `Error: ${err.message}`;
+    ensureBubble().textContent = `Error: ${err.message}`;
   } finally {
     setActivity("");
     sendBtn.disabled = false;
