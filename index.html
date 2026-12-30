@@ -288,6 +288,15 @@
       </section>
 
       <section>
+        <h2>Optional Local Reflex Router</h2>
+        <input id="reflexUrlInput" type="text" placeholder="LAN URL (blank = local router)" style="width:100%;" />
+        <div class="row" style="margin-top:6px;">
+          <button id="saveReflexBtn" style="flex:1;">Save Router</button>
+          <button id="reflectNowBtn" style="flex:1;">Reflect Now</button>
+        </div>
+      </section>
+
+      <section>
         <h2>Optional Weather (City)</h2>
         <div class="row">
           <input id="cityInput" type="text" placeholder="e.g. Seattle (blank = off)" />
@@ -367,6 +376,18 @@
       },
       async setPersona(text) {
         return tx("meta", "readwrite", (s) => s.put(text, "persona"));
+      },
+      async getReflexUrl() {
+        return (await tx("meta", "readonly", (s) => s.get("reflex_url"))) || "";
+      },
+      async setReflexUrl(url) {
+        return tx("meta", "readwrite", (s) => s.put(url.trim(), "reflex_url"));
+      },
+      async getLastReflectedId() {
+        return (await tx("meta", "readonly", (s) => s.get("last_reflected_id"))) || 0;
+      },
+      async setLastReflectedId(id) {
+        return tx("meta", "readwrite", (s) => s.put(id, "last_reflected_id"));
       },
       async getCity() {
         return (await tx("meta", "readonly", (s) => s.get("city"))) || "";
@@ -517,6 +538,111 @@
       const gap = formatGap(lastTs);
       const wx = await getWeatherLine();
       return `\n\n<now>\ntime: ${nowStr}\ngap: ${gap}${wx ? `\nweather: ${wx}` : ""}\n</now>`;
+    }
+
+    // -----------------------------------------------------------------------
+    // 3c. Pocket Router (System 1 reflex mirroring sal reflex)
+    //     Optional LAN clef-flash endpoint + instant local heuristic fallback.
+    // -----------------------------------------------------------------------
+    function extractLookupQuery(userText, allMsgs) {
+      const explicit = /\b(look\s+up|look\s+about|search|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did)\b/i.test(userText);
+      if (!explicit) return "";
+      const cleaned = userText
+        .replace(/^(ok|hey|can you|please|go|just)\s+/i, "")
+        .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did|the|famous|one|about)\b/gi, " ")
+        .replace(/[^\w\s-]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cleaned.length >= 2) return cleaned;
+      const prevUser = allMsgs.slice(0, -1).reverse().find((m) => m.role === "user")?.content || "";
+      return prevUser.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
+    }
+
+    function extractDurableFact(userText) {
+      const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i work (?:as|at|in)|i love|i hate|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n]{2,80})/i);
+      return m ? m[0].replace(/^remember(?: that)?\s+/i, "").trim() : "";
+    }
+
+    window.PocketRouter = {
+      async route(userText, allMsgs) {
+        const result = {
+          searchQuery: extractLookupQuery(userText, allMsgs),
+          fact: extractDurableFact(userText),
+          source: "local",
+        };
+        const reflexUrl = await Store.getReflexUrl();
+        if (reflexUrl) {
+          try {
+            const r = await fetch(reflexUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: userText }),
+              signal: AbortSignal.timeout(1500),
+            });
+            if (r.ok) {
+              const d = await r.json();
+              if (d?.searchQuery) result.searchQuery = String(d.searchQuery);
+              if (d?.fact) result.fact = String(d.fact);
+              result.source = "reflex";
+            }
+          } catch {
+            // Silent fallback to local heuristic router when offline/unreachable
+          }
+        }
+        return result;
+      },
+    };
+
+    // -----------------------------------------------------------------------
+    // 3d. Mini background distillation (mirroring sal pulse / morning-mind)
+    // -----------------------------------------------------------------------
+    let reflecting = false;
+    async function maybeReflect(force = false) {
+      if (reflecting || !window.PocketAdapter.ready) return 0;
+      const allMsgs = await Store.listMessages();
+      const lastId = await Store.getLastReflectedId();
+      const unreflected = allMsgs.filter((m) => (m.id || 0) > lastId);
+      if (!force && unreflected.length < 16) return 0;
+      if (!unreflected.length) return 0;
+
+      reflecting = true;
+      try {
+        const transcript = unreflected
+          .slice(-16)
+          .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${m.content}`)
+          .join("\n");
+        const raw = await window.PocketAdapter.generate([
+          {
+            role: "system",
+            content:
+              "You are quietly journaling a few durable memories from this conversation. " +
+              "Output ONLY 0 to 3 short bullet lines (each under 12 words) of lasting facts, names, preferences, or inside jokes worth remembering. " +
+              "If nothing durable happened, output NONE.",
+          },
+          { role: "user", content: transcript },
+        ]);
+        let added = 0;
+        if (!/^\s*NONE\s*$/i.test(raw)) {
+          for (const line of raw.split("\n")) {
+            const clean = line.replace(/^[-*•\d.)\s]+/, "").trim();
+            if (clean.length >= 4 && clean.length <= 120 && !/^NONE$/i.test(clean)) {
+              await Store.addMemory(clean);
+              added++;
+            }
+          }
+        }
+        const maxId = allMsgs[allMsgs.length - 1]?.id || lastId;
+        await Store.setLastReflectedId(maxId);
+        if (added > 0) {
+          await refreshMemories();
+          appendBubble("meta", `🪞 Reflected · saved ${added} ${added === 1 ? "memory" : "memories"}`);
+        }
+        return added;
+      } catch {
+        return 0;
+      } finally {
+        reflecting = false;
+      }
     }
 
     // -----------------------------------------------------------------------
@@ -671,6 +797,7 @@
     async function boot() {
       personaInput.value = await Store.getPersona();
       $("cityInput").value = await Store.getCity();
+      $("reflexUrlInput").value = await Store.getReflexUrl();
       await refreshMemories();
       const history = await Store.listMessages();
       for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
@@ -689,6 +816,16 @@
       weatherCache = { city: "", text: "", ts: 0 };
       const wx = city ? await getWeatherLine() : "";
       appendBubble("meta", city ? (wx ? `Weather set: ${wx}` : `Saved "${city}" (no match yet).`) : "Weather turned off.");
+    };
+    $("saveReflexBtn").onclick = async () => {
+      const u = $("reflexUrlInput").value.trim();
+      await Store.setReflexUrl(u);
+      appendBubble("meta", u ? "Reflex router URL saved." : "Using local built-in router.");
+    };
+    $("reflectNowBtn").onclick = async () => {
+      $("sidebar").classList.remove("open");
+      const n = await maybeReflect(true);
+      if (!n) appendBubble("meta", "Nothing new to reflect on.");
     };
     $("addMemBtn").onclick = async () => {
       const val = $("newMemInput").value;
@@ -777,27 +914,23 @@
       let searchSources = [];
       if (relevant.length) metaNotes.push(`💭 ${relevant.length} mem`);
 
-      // Deterministic pre-search when user explicitly asks to look something up
-      const explicitLookup = searchToggle.checked && /\b(look\s+up|look\s+about|search|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is)\b/i.test(userText);
-      const deriveQuery = (txt) => {
-        const cleaned = txt.replace(/^(ok|hey|can you|please|go|just)\s+/i, "")
-          .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|the|famous|one|about)\b/gi, " ")
-          .replace(/[^\w\s-]/g, " ").replace(/\s+/g, " ").trim();
-        if (cleaned.length >= 2) return cleaned;
-        const prevUser = allMsgs.slice(0, -1).reverse().find((m) => m.role === "user")?.content || "";
-        return prevUser.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
-      };
+      // System 1 PocketRouter: deterministic lookup + durable fact check (optional LAN reflex endpoint)
+      const routed = await window.PocketRouter.route(userText, allMsgs);
+      if (routed.fact) {
+        await Store.addMemory(routed.fact);
+        metaNotes.push(`💾 auto: ${routed.fact}`);
+      }
 
       try {
-        if (explicitLookup) {
-          const preQ = deriveQuery(userText);
+        if (searchToggle.checked && routed.searchQuery) {
+          const preQ = routed.searchQuery;
           if (preQ) {
             bubble.textContent = `🔍 Looking up "${preQ}"…`;
             try {
               const hits = await wikiSearch(preQ, 3);
               if (hits.length) {
                 searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
-                metaNotes.push(`🔍 wiki search: "${preQ}"`);
+                metaNotes.push(`🔍 ${routed.source === "reflex" ? "reflex+" : ""}wiki: "${preQ}"`);
                 const ctx = hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n");
                 messages.push({ role: "user", content: `<search-results query="${preQ}">\n${ctx}\n</search-results>\nUse these real results naturally in your reply.` });
               }
@@ -857,7 +990,9 @@
         bubble.textContent = cleaned || reply;
         renderMetaTag(bubble, metaStr, searchSources);
         await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources);
-        if (rememberMatches.length) refreshMemories();
+        if (rememberMatches.length || routed.fact) refreshMemories();
+        // Run background reflection quietly after reply finishes (every 16 new messages)
+        maybeReflect(false);
       } catch (err) {
         bubble.textContent = `Error: ${err.message}`;
       } finally {
