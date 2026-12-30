@@ -6,7 +6,7 @@
 [![WebGPU](https://img.shields.io/badge/runtime-WebGPU%20%2B%20WASM-7c3aed?style=flat-square)](https://webgpu.io/)
 [![Zero Backend](https://img.shields.io/badge/backend-none%20(100%25%20local)-0f172a?style=flat-square)](#)
 
-A **zero-backend, browser-native AI companion PWA** that pairs a small local **WebGPU LLM** (`Llama-3.2-1B-Instruct` by default, plus `Qwen3.5-0.8B`, `LFM2.5-1.2B-Instruct`, and `gemma-4-E2B-it`) with a separate **23 MB WASM System 0 neural decision router** (`all-MiniLM-L6-v2`), concurrent live CORS tools, deterministic math, and persistent on-device memory.
+A **zero-backend, browser-native AI companion PWA** that pairs a small local **WebGPU LLM** (`Qwen3.5-0.8B` by default, plus `Qwen3-1.7B`, `LFM2.5-1.2B-Instruct`, and `gemma-4-E2B-it`) with a self-hosted **23 MB INT8 ONNX dual-head System 0 router** distilled from `clef-flash` (10-class tool routing + `has_fact` memory trigger, ~10.3 ms WASM, with automatic MiniLM cosine fallback), concurrent live CORS tools, deterministic math, PWA Share Target, and persistent on-device memory.
 
 Everything runs on your device and deploys as a static site via Vite + GitHub Pages. No server, no API keys, no accounts, no telemetry.
 
@@ -19,16 +19,16 @@ Everything runs on your device and deploys as a static site via Vite + GitHub Pa
 Most browser-LLM demos are a bare chat box wrapping WebLLM. **Pocket SAL** explores what happens when you give a tiny 1B on-device model the *harness* of a real agent — entirely inside static browser APIs:
 
 1. **Dual-model System 0 + System 1 in one static tab:**
-   - **System 0 (Decision Router):** `Xenova/all-MiniLM-L6-v2` (`q8`, ~23 MB WASM) scores every tool independently against plain chat (`score >= 0.35 && margin >= 0.18`). Multi-label overlay means combined prompts like *"weather in Seattle and latest world news"* fire **both** tools concurrently — zero regex intent fallback.
-   - **System 1 (Chat Model):** `@mlc-ai/web-llm` on WebGPU (auto-falls back from `q4f16_1` → `q4f32_1` when `shader-f16` isn't supported).
-2. **Concurrent live tool fan-out (`Promise.allSettled`):**
-   - Declarative `TOOLS` registry in [`tools.js`](./tools.js) — add one object to register a new source with both the neural router and parallel runner.
-   - Built-in keyless CORS tools: **Weather** (Open-Meteo + optional GPS), **Hacker News** (Algolia), **World News** (BBC World via rss2json), **TV Shows** (TVMaze), **Wikipedia**, and **deterministic math** (`safeCalc`, pure JS, no `eval`).
+   - **System 0 (Distilled Decision Router):** Self-hosted `public/router/router_int8.onnx` (**23 MB** INT8 ONNX, distilled from local `clef-flash` over 1,100 soft-labeled prompts) predicts both **tool intent (10 classes)** and **`has_fact` (binary personal-fact trigger)** in **~10.3 ms** WASM — zero cloud API, automatic fallback to `MiniLM` cosine similarity if unavailable.
+   - **System 1 (Chat Model):** `@mlc-ai/web-llm` on WebGPU (auto-falls back from `q4f16_1` → `q4f32_1` when `shader-f16` isn't supported). Strict `user`/`assistant` turn normalization keeps Gemma templates crash-free.
+2. **Concurrent live tool fan-out (`Promise.allSettled`) + selective source chips:**
+   - Declarative `TOOLS` registry in [`tools.js`](./tools.js) — add one object to register a new skill with zero extra system-prompt bloat on unrelated turns.
+   - Built-in keyless CORS skills: **Weather** (Open-Meteo + optional GPS), **Hacker News** (Algolia), **World News** (BBC World via rss2json), **TV Shows** (TVMaze), **Link Reader** (`r.jina.ai`), **Wikipedia**, **Device Status** (battery, network, online, timezone, screen), and **deterministic math** (`safeCalc`, pure JS, no `eval`).
+   - Only source links actually referenced in the assistant reply attach as clickable chips (`selectRelevantSources()`).
 3. **Bounded 2-step reasoning loop without a thinking model:**
-   - A 1B instruct model can emit `[[CALC: ...]]` and/or `[[SEARCH: ...]]` up to 2 extra steps, getting exact answers back before replying.
-4. **Living on-device memory & self-naming (`sal`-lite):**
-   - IndexedDB store (with automatic 2.5s timeout → `localStorage` fallback so wedged mobile WebViews never hang on boot).
-   - BM25 keyword retrieval (top 5 memories injected per turn), `[[REMEMBER: fact]]`, background reflection journaling, `[[NAME: ...]]` / `[[PERSONA: ...]]` self-updates, and local reminders + notifications.
+   - Emits `[[CALC: ...]]` and/or `[[SEARCH: ...]]` up to 2 extra steps, returning plain-text results so tiny models don't echo XML tags or hallucinate URLs.
+4. **Living on-device memory & PWA Share Target (`sal`-lite):**
+   - IndexedDB store (with automatic 2.5s timeout → `localStorage` fallback), BM25 keyword retrieval, Hermes-style compact `SOUL.md` persona, automatic reflection triggered by `has_fact >= 0.55` or every `reflectEvery: 4` messages, reminders + notifications, and native Android **Share → Pocket SAL** via Web Share Target (`manifest.json`).
 5. **In-browser A/B benchmark:**
    - Open `⋯` → **Run A/B Eval (raw vs me)** to benchmark your loaded WebGPU model *against itself* (bare chat prompt vs full Pocket SAL loop) on 20 non-coding questions right on your phone or laptop.
 6. **Swappable runtime adapter:**
@@ -59,20 +59,29 @@ User message
 
 ---
 
-## Measured Evaluation (Early Baseline)
+## Measured Evaluation
 
-Tested via [`eval_ab.py`](./eval_ab.py) in headless Chrome exercising the real `router.js`, `tools.js`, and `app.js` pipeline against local model **`think`** (30B baseline — larger than the browser 1B default):
+### 1. System 0 Router — Headless Chrome WASM (40-item uncontaminated holdout)
 
-| Slice | RAW | Pocket SAL | Delta |
-| :--- | :---: | :---: | :---: |
-| Trivia (TriviaQA-style) | 5/5 | 5/5 | +0 |
-| Math (GSM8K-style) | 5/5 | 4/5 | -1 |
-| Live / FreshQA | 0/5 | 5/5 | **+5** |
-| Abstention / Idioms | 5/5 | 5/5 | +0 |
-| **Total** | **15/20** | **19/20** | **+4** |
+| Router | Size | Tool Accuracy | `has_fact` Head | Median Latency | Misses |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `MiniLM` cosine baseline | ~23 MB | 26/40 (65%) | None | 10.6 ms | 14 |
+| **Distilled `clef-flash` INT8 ONNX** | **23 MB** | **38/40 (95%)** | **40/40 (100%)** | **10.3 ms** | **2** |
 
-- **Routing intent accuracy:** 20/20 (including multi-label `hacker_news + world_news` overlay, Seattle weather city extraction, and 0 false positives on `"under the weather"` / `"2020-2024 tires"`).
-- **Note:** true `Llama-3.2-1B-Instruct` raw vs Pocket SAL numbers can be measured directly on your own GPU via **`⋯` → `Run A/B Eval (raw vs me)`** (and PRs with real phone/laptop benchmark tables are welcome).
+### 2. Broad 24-Case A/B — `llama.cpp` Q4_K_M (RAW vs Pocket SAL harness)
+
+Zero overlap with development traces (8 live tool lookups, 6 math, 4 grounding/discipline, 6 casual multi-turn memory facts with `reflectEvery: 4`):
+
+| Model | Size | RAW | Pocket SAL | Delta | Live | Math | Discipline | Memory |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Qwen3-1.7B`** | 1.1 GB | 9/24 (37%) | **21/24 (87%)** | **+12** | **7/8** | **6/6** | **3/4** | **5/6** |
+| **`Qwen3.5-0.8B`** | 508 MB | 6/24 (25%) | **19/24 (79%)** | **+13** | 6/8 | 5/6 | **3/4** | **5/6** |
+| `Llama-3.2-1B-Instruct` *(removed)* | 771 MB | 6/24 (25%) | 12/24 (50%) | +6 | 6/8 | 4/6 | 1/4 | 1/6 |
+
+- **Long-context needle recall (~2,184 tokens, start/mid/end):** `3/3` on both `Qwen3.5-0.8B` and `Qwen3-1.7B`.
+- **Selective source chip filtering:** `1/7` exact matching link kept (instead of attaching every returned link).
+- **12-turn casual recall (`regex_only` → `reflect` extractor):** `0/4` → **`4/4`** across all three models.
+- **Note:** `Llama-3.2-1B-Instruct` was removed as default after hallucinating 8 fake user memories on the uncontaminated reflection test and ignoring `Exact math result` in favor of mental math. You can run the A/B benchmark on your own GPU via **`⋯` → `Run A/B Eval (raw vs me)`**.
 
 ---
 
