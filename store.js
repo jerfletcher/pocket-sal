@@ -254,4 +254,38 @@ function topMemories(query, memories, k = 5) {
 }
 
 
-export { DEFAULT_PERSONA, Store, tx, tokenize, topMemories };
+function formatWhen(ts) {
+  if (!ts) return "earlier";
+  const d = new Date(ts);
+  const now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const dayStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+  if (diffDays <= 0) return `today ${time}`;
+  if (diffDays === 1) return `yesterday ${time}`;
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+function topMessages(query, messages, k = 3) {
+  const qTokens = tokenize(query).filter((t) => !/^(you|mentioned|earlier|yesterday|before|back|about|that|what|was|did|happen|remember|said|told|again|mean)$/.test(t));
+  if (!qTokens.length || !messages.length) return [];
+  const qSet = new Set(qTokens);
+  const scored = [];
+  for (const m of messages) {
+    const toks = tokenize(m.content);
+    if (!toks.length) continue;
+    let hits = 0;
+    for (const t of new Set(toks)) if (qSet.has(t)) hits++;
+    if (!hits) continue;
+    const score = hits / Math.sqrt(toks.length + 2);
+    scored.push({ m, hits, score });
+  }
+  scored.sort((a, b) => b.hits - a.hits || b.score - a.score || (b.m.ts || 0) - (a.m.ts || 0));
+  return scored.slice(0, k).map((x) => ({
+    role: x.m.role,
+    when: formatWhen(x.m.ts),
+    text: (x.m.content || "").replace(/\s+/g, " ").trim().slice(0, 220),
+  }));
+}
+
+export { DEFAULT_PERSONA, Store, tx, tokenize, topMemories, topMessages };

@@ -1,4 +1,4 @@
-import { DEFAULT_PERSONA, Store, tx, topMemories } from "./store.js";
+import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages } from "./store.js";
 import { TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { neuralRouter, webllmAdapter } from "./router.js";
 import { runBrowserAB, formatABReport } from "./eval_browser.js";
@@ -506,8 +506,16 @@ $("composer").onsubmit = async (e) => {
   const memBlock = relevant.length
     ? "\n\n<local-memory>\n" + relevant.map((m) => `- ${m.text}`).join("\n") + "\n</local-memory>"
     : "";
+
+  // On-demand local session search: pull only relevant older turns (never stale walls)
+  const olderPool = allMsgs.slice(0, Math.max(0, allMsgs.length - rawHistory.length));
+  const recalled = !hasLiveTool ? topMessages(userText, olderPool, 3) : [];
+  const recallBlock = recalled.length
+    ? "\n\n<past-chat>\n" + recalled.map((r) => `- [${r.when}] ${r.role}: ${r.text}`).join("\n") + "\n</past-chat>"
+    : "";
+
   const messages = [
-    { role: "system", content: persona + nowBlock + memBlock },
+    { role: "system", content: persona + nowBlock + memBlock + recallBlock },
     ...history,
   ];
 
@@ -515,6 +523,7 @@ $("composer").onsubmit = async (e) => {
   let metaNotes = [];
   let searchSources = [];
   if (relevant.length) metaNotes.push(`${relevant.length} mem`);
+  if (recalled.length) metaNotes.push(`${recalled.length} recall`);
   if (topicShifted) metaNotes.push("new topic");
   if (routed.reminder) {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
