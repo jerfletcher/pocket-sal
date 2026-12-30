@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Pocket SAL — Local WebGPU Character + Memory + Search</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #161a22;
+      --border: #262c3a;
+      --text: #e6e9ef;
+      --muted: #8b93a7;
+      --accent: #6ea8fe;
+      --ok: #5cd69a;
+      --warn: #f5b971;
+      --err: #f27474;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header h1 { font-size: 15px; margin: 0; letter-spacing: 0.2px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    select, button, input, textarea {
+      font: inherit;
+      color: var(--text);
+      background: #0d1016;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+    }
+    button { cursor: pointer; background: #1d2330; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button.primary { background: #1e3a66; border-color: var(--accent); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .badge { font-size: 11px; color: var(--muted); }
+    .badge.ok { color: var(--ok); }
+    .badge.err { color: var(--err); }
+    .layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 320px;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { display: none; }
+      aside.open { display: flex; position: fixed; inset: 48px 0 0 0; z-index: 20; }
+    }
+    main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    #progressBar {
+      display: none;
+      padding: 6px 14px;
+      font-size: 12px;
+      color: var(--warn);
+      background: #1a1710;
+      border-bottom: 1px solid var(--border);
+    }
+    #messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      max-width: 82%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      line-height: 1.45;
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+    .msg.user { align-self: flex-end; background: #1e3a66; border: 1px solid #2e548f; }
+    .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+    .msg.meta { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 10px; }
+    .msg .tag { font-size: 11px; color: var(--accent); margin-top: 6px; display: block; }
+    form#composer {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    form#composer input[type="text"] { flex: 1; padding: 10px 12px; }
+    aside {
+      border-left: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px;
+      gap: 12px;
+    }
+    aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); margin: 0 0 6px; }
+    aside textarea { width: 100%; min-height: 92px; font-size: 12.5px; resize: vertical; }
+    .mem-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+      background: #0d1016;
+      display: flex;
+      gap: 6px;
+      justify-content: space-between;
+      align-items: flex-start;
+    }
+    .mem-item button { padding: 1px 6px; font-size: 11px; }
+    .mem-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+    .row { display: flex; gap: 6px; }
+    .row input { flex: 1; min-width: 0; }
+    label.toggle { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+    #drawerBtn { display: none; }
+    @media (max-width: 860px) { #drawerBtn { display: inline-block; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Pocket SAL</h1>
+      <span id="status" class="badge">WebGPU idle — pick a model &amp; load</span>
+    </div>
+    <div class="controls">
+      <select id="modelSelect" title="Model">
+        <option value="SmolLM2-360M-Instruct-q4f16_1-MLC">SmolLM2 360M (~250 MB, fastest)</option>
+        <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC" selected>Llama 3.2 1B (~700 MB)</option>
+        <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B (~950 MB)</option>
+      </select>
+      <button id="loadBtn" class="primary">Load Model</button>
+      <button id="drawerBtn">Memory</button>
+    </div>
+  </header>
+
+  <div id="progressBar"></div>
+
+  <div class="layout">
+    <main>
+      <div id="messages"></div>
+      <form id="composer">
+        <label class="toggle" title="Allow Wikipedia lookup via [[SEARCH: query]] or auto pre-search">
+          <input id="searchToggle" type="checkbox" checked /> Wiki
+        </label>
+        <input id="promptInput" type="text" placeholder="Message your local character..." autocomplete="off" />
+        <button id="sendBtn" class="primary" type="submit" disabled>Send</button>
+      </form>
+    </main>
+
+    <aside id="sidebar">
+      <section>
+        <h2>Character Persona (pinned)</h2>
+        <textarea id="personaInput"></textarea>
+        <div class="row" style="margin-top:6px;">
+          <button id="savePersonaBtn" style="flex:1;">Save Persona</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Local Memory (<span id="memCount">0</span>)</h2>
+        <div class="row" style="margin-bottom:8px;">
+          <input id="newMemInput" type="text" placeholder="Add a fact to remember..." />
+          <button id="addMemBtn">Add</button>
+        </div>
+        <div id="memList" class="mem-list"></div>
+      </section>
+
+      <section>
+        <h2>Data (100% On-Device)</h2>
+        <div class="row">
+          <button id="exportBtn" style="flex:1;">Export JSON</button>
+          <button id="importBtn" style="flex:1;">Import JSON</button>
+          <input id="importFile" type="file" accept="application/json" style="display:none;" />
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <button id="clearChatBtn" style="flex:1;">Clear Chat</button>
+        </div>
+        <p class="badge" style="margin:8px 0 0;">
+          All personas, memories, and chats stay in IndexedDB. Model weights cache in browser storage.
+          Engine runs behind a swappable <code>adapter.generate()</code> interface for future custom models (e.g. Olmicro-1.4B-1.58bit).
+        </p>
+      </section>
+    </aside>
+  </div>
+
+  <script type="module">
+    // -----------------------------------------------------------------------
+    // 1. IndexedDB "sal-lite" Store (100% client-side)
+    // -----------------------------------------------------------------------
+    const DB_NAME = "pocket_sal_db";
+    const DB_VER = 1;
+    const DEFAULT_PERSONA =
+      "You are Pocket SAL — a sharp, concise, dry-witted peer running 100% locally in the user's browser. " +
+      "Keep replies short and concrete. If the user tells you a durable fact about themselves, emit " +
+      "[[REMEMBER: short fact]] at the end of your reply. If you need a factual lookup you aren't sure of, " +
+      "emit [[SEARCH: concise query]] on its own line.";
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VER);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+          if (!db.objectStoreNames.contains("memories")) db.createObjectStore("memories", { keyPath: "id", autoIncrement: true });
+          if (!db.objectStoreNames.contains("messages")) db.createObjectStore("messages", { keyPath: "id", autoIncrement: true });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    const dbPromise = openDB();
+
+    async function tx(store, mode, fn) {
+      const db = await dbPromise;
+      return new Promise((resolve, reject) => {
+        const t = db.transaction(store, mode);
+        const s = t.objectStore(store);
+        const out = fn(s);
+        t.oncomplete = () => resolve(out?.result ?? out);
+        t.onerror = () => reject(t.error);
+      });
+    }
+
+    const Store = {
+      async getPersona() {
+        const val = await tx("meta", "readonly", (s) => s.get("persona"));
+        return val || DEFAULT_PERSONA;
+      },
+      async setPersona(text) {
+        return tx("meta", "readwrite", (s) => s.put(text, "persona"));
+      },
+      async listMemories() {
+        return tx("memories", "readonly", (s) => s.getAll());
+      },
+      async addMemory(text) {
+        const clean = text.trim();
+        if (!clean) return;
+        return tx("memories", "readwrite", (s) => s.add({ text: clean, ts: Date.now() }));
+      },
+      async deleteMemory(id) {
+        return tx("memories", "readwrite", (s) => s.delete(id));
+      },
+      async listMessages() {
+        return tx("messages", "readonly", (s) => s.getAll());
+      },
+      async addMessage(role, content, meta = "") {
+        return tx("messages", "readwrite", (s) => s.add({ role, content, meta, ts: Date.now() }));
+      },
+      async clearMessages() {
+        return tx("messages", "readwrite", (s) => s.clear());
+      },
+      async exportAll() {
+        return {
+          persona: await this.getPersona(),
+          memories: await this.listMemories(),
+          messages: await this.listMessages(),
+          exported_at: new Date().toISOString(),
+        };
+      },
+      async importAll(data) {
+        if (typeof data.persona === "string") await this.setPersona(data.persona);
+        if (Array.isArray(data.memories)) {
+          await tx("memories", "readwrite", (s) => s.clear());
+          for (const m of data.memories) if (m?.text) await this.addMemory(m.text);
+        }
+        if (Array.isArray(data.messages)) {
+          await this.clearMessages();
+          for (const m of data.messages) if (m?.role && m?.content) await this.addMessage(m.role, m.content, m.meta || "");
+        }
+      },
+    };
+
+    // -----------------------------------------------------------------------
+    // 2. Tiny BM25-style keyword retrieval (zero embeddings, instant)
+    // -----------------------------------------------------------------------
+    const STOP = new Set(["the","a","an","is","are","was","were","to","of","in","on","for","with","and","or","but","i","you","my","your","me","it","that","this","what","how","about","do","can"]);
+    function tokenize(s) {
+      return (s || "").toLowerCase().match(/[a-z0-9]{2,}/g)?.filter((t) => !STOP.has(t)) || [];
+    }
+    function topMemories(query, memories, k = 5) {
+      const qTokens = tokenize(query);
+      if (!qTokens.length || !memories.length) return memories.slice(-k);
+      const qSet = new Set(qTokens);
+      const scored = memories.map((m) => {
+        const toks = tokenize(m.text);
+        let hits = 0;
+        for (const t of toks) if (qSet.has(t)) hits++;
+        const score = hits / Math.sqrt(toks.length + 1);
+        return { m, score };
+      });
+      scored.sort((a, b) => b.score - a.score || b.m.ts - a.m.ts);
+      const matched = scored.filter((x) => x.score > 0).slice(0, k).map((x) => x.m);
+      return matched.length ? matched : memories.slice(-3);
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Keyless Wikipedia Search (CORS *, works from static GH Pages)
+    // -----------------------------------------------------------------------
+    async function wikiSearch(query, limit = 3) {
+      const url =
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*" +
+        `&srlimit=${limit}&srsearch=${encodeURIComponent(query)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
+      const data = await res.json();
+      const hits = data?.query?.search || [];
+      return hits.map((h) => ({
+        title: h.title,
+        snippet: h.snippet.replace(/<[^>]+>/g, ""),
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}`,
+      }));
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Swappable Model Adapter (WebLLM default; swap for Olmicro-1.4B-1.58bit later)
+    //    Contract: { ready, load(modelId, onProgress), generate(messages, { onToken, signal }) }
+    // -----------------------------------------------------------------------
+    const webllmAdapter = {
+      engine: null,
+      ready: false,
+      async load(modelId, onProgress) {
+        if (!("gpu" in navigator)) {
+          throw new Error("WebGPU is not available in this browser. Try Chrome/Edge desktop or recent Android Chrome.");
+        }
+        const { CreateMLCEngine } = await import("https://esm.run/@mlc-ai/web-llm");
+        this.engine = await CreateMLCEngine(modelId, {
+          initProgressCallback: (p) => onProgress?.(p.text || `${Math.round((p.progress || 0) * 100)}%`),
+        });
+        this.ready = true;
+      },
+      async generate(messages, { onToken, signal } = {}) {
+        const chunks = await this.engine.chat.completions.create({
+          messages,
+          stream: true,
+          temperature: 0.7,
+          max_tokens: 384,
+        });
+        let full = "";
+        for await (const chunk of chunks) {
+          if (signal?.aborted) break;
+          const delta = chunk.choices?.[0]?.delta?.content || "";
+          if (delta) {
+            full += delta;
+            onToken?.(delta, full);
+          }
+        }
+        return full;
+      },
+    };
+    window.PocketAdapter = webllmAdapter;
+
+    // -----------------------------------------------------------------------
+    // 5. UI Wiring
+    // -----------------------------------------------------------------------
+    const $ = (id) => document.getElementById(id);
+    const messagesEl = $("messages");
+    const statusEl = $("status");
+    const progressEl = $("progressBar");
+    const sendBtn = $("sendBtn");
+    const loadBtn = $("loadBtn");
+    const modelSelect = $("modelSelect");
+    const personaInput = $("personaInput");
+    const memListEl = $("memList");
+    const memCountEl = $("memCount");
+    const searchToggle = $("searchToggle");
+
+    function appendBubble(role, content, meta = "") {
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = content;
+      if (meta) {
+        const span = document.createElement("span");
+        span.className = "tag";
+        span.textContent = meta;
+        div.appendChild(span);
+      }
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      return div;
+    }
+
+    async function refreshMemories() {
+      const mems = await Store.listMemories();
+      memCountEl.textContent = String(mems.length);
+      memListEl.innerHTML = "";
+      for (const m of mems.slice().reverse()) {
+        const row = document.createElement("div");
+        row.className = "mem-item";
+        const span = document.createElement("span");
+        span.textContent = m.text;
+        const del = document.createElement("button");
+        del.textContent = "×";
+        del.title = "Delete memory";
+        del.onclick = async () => { await Store.deleteMemory(m.id); refreshMemories(); };
+        row.append(span, del);
+        memListEl.appendChild(row);
+      }
+    }
+
+    async function boot() {
+      personaInput.value = await Store.getPersona();
+      await refreshMemories();
+      const history = await Store.listMessages();
+      if (!history.length) {
+        appendBubble("meta", "Pick a model above and click Load Model. Weights download once and cache locally.");
+      } else {
+        for (const m of history) appendBubble(m.role, m.content, m.meta || "");
+      }
+    }
+
+    loadBtn.onclick = async () => {
+      loadBtn.disabled = true;
+      progressEl.style.display = "block";
+      statusEl.className = "badge";
+      statusEl.textContent = "Loading WebGPU model...";
+      try {
+        await window.PocketAdapter.load(modelSelect.value, (txt) => {
+          progressEl.textContent = txt;
+        });
+        progressEl.style.display = "none";
+        statusEl.className = "badge ok";
+        statusEl.textContent = `Ready · ${modelSelect.value}`;
+        sendBtn.disabled = false;
+        appendBubble("meta", `Loaded ${modelSelect.value} on WebGPU.`);
+      } catch (err) {
+        progressEl.style.display = "none";
+        statusEl.className = "badge err";
+        statusEl.textContent = "Load failed";
+        appendBubble("meta", `Error: ${err.message}`);
+        loadBtn.disabled = false;
+      }
+    };
+
+    $("savePersonaBtn").onclick = async () => {
+      await Store.setPersona(personaInput.value.trim() || DEFAULT_PERSONA);
+      appendBubble("meta", "Persona saved locally.");
+    };
+    $("addMemBtn").onclick = async () => {
+      const val = $("newMemInput").value;
+      if (!val.trim()) return;
+      await Store.addMemory(val);
+      $("newMemInput").value = "";
+      refreshMemories();
+    };
+    $("clearChatBtn").onclick = async () => {
+      await Store.clearMessages();
+      messagesEl.innerHTML = "";
+      appendBubble("meta", "Chat cleared (memories & persona kept).");
+    };
+    $("drawerBtn").onclick = () => $("sidebar").classList.toggle("open");
+    $("exportBtn").onclick = async () => {
+      const data = await Store.exportAll();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `pocket-sal-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+    };
+    $("importBtn").onclick = () => $("importFile").click();
+    $("importFile").onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const data = JSON.parse(await f.text());
+      await Store.importAll(data);
+      personaInput.value = await Store.getPersona();
+      await refreshMemories();
+      messagesEl.innerHTML = "";
+      for (const m of await Store.listMessages()) appendBubble(m.role, m.content, m.meta || "");
+      appendBubble("meta", "Backup imported.");
+    };
+
+    $("composer").onsubmit = async (e) => {
+      e.preventDefault();
+      if (!window.PocketAdapter.ready) return;
+      const input = $("promptInput");
+      const userText = input.value.trim();
+      if (!userText) return;
+      input.value = "";
+      sendBtn.disabled = true;
+
+      appendBubble("user", userText);
+      await Store.addMessage("user", userText);
+
+      const persona = await Store.getPersona();
+      const allMems = await Store.listMemories();
+      const relevant = topMemories(userText, allMems, 5);
+      const history = (await Store.listMessages()).slice(-8);
+
+      const memBlock = relevant.length
+        ? "\n\n<local-memory>\n" + relevant.map((m) => `- ${m.text}`).join("\n") + "\n</local-memory>"
+        : "";
+      const messages = [
+        { role: "system", content: persona + memBlock },
+        ...history.map((m) => ({ role: m.role, content: m.content })),
+      ];
+
+      const bubble = appendBubble("assistant", "…");
+      let metaNotes = [];
+      if (relevant.length) metaNotes.push(`${relevant.length} mem`);
+
+      try {
+        let reply = await window.PocketAdapter.generate(messages, {
+          onToken: (_, full) => {
+            bubble.textContent = full;
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          },
+        });
+
+        // Handle optional single-step [[SEARCH: query]] tool call via keyless Wikipedia API
+        const searchMatch = searchToggle.checked && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
+        if (searchMatch) {
+          const q = searchMatch[1].trim();
+          bubble.textContent = `Searching Wikipedia for "${q}"…`;
+          try {
+            const hits = await wikiSearch(q, 3);
+            metaNotes.push(`wiki: ${q}`);
+            const ctx = hits.length
+              ? hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")
+              : "No results found.";
+            messages.push({ role: "assistant", content: reply });
+            messages.push({ role: "user", content: `<search-results query="${q}">\n${ctx}\n</search-results>\nAnswer concisely using these results.` });
+            reply = await window.PocketAdapter.generate(messages, {
+              onToken: (_, full) => {
+                bubble.textContent = full;
+                messagesEl.scrollTop = messagesEl.scrollHeight;
+              },
+            });
+          } catch (se) {
+            metaNotes.push(`search err: ${se.message}`);
+          }
+        }
+
+        // Handle [[REMEMBER: fact]] saves into IndexedDB
+        const rememberMatches = [...reply.matchAll(/\[\[REMEMBER:\s*([^\]]+)\]\]/gi)];
+        for (const rm of rememberMatches) {
+          const fact = rm[1].trim();
+          if (fact) {
+            await Store.addMemory(fact);
+            metaNotes.push(`saved: ${fact}`);
+          }
+        }
+        const cleaned = reply
+          .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
+          .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
+          .trim();
+
+        const metaStr = metaNotes.join(" · ");
+        bubble.textContent = cleaned || reply;
+        if (metaStr) {
+          const tag = document.createElement("span");
+          tag.className = "tag";
+          tag.textContent = metaStr;
+          bubble.appendChild(tag);
+        }
+        await Store.addMessage("assistant", cleaned || reply, metaStr);
+        if (rememberMatches.length) refreshMemories();
+      } catch (err) {
+        bubble.textContent = `Error: ${err.message}`;
+      } finally {
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    };
+
+    boot();
+  </script>
+</body>
+</html>
