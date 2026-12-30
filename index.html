@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
   <title>Pocket SAL — Local WebGPU Character + Memory + Search</title>
   <style>
     :root {
@@ -25,8 +25,6 @@
       font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       background: var(--bg);
       color: var(--text);
-      position: fixed;
-      inset: 0;
       height: 100dvh;
       width: 100%;
       display: flex;
@@ -332,7 +330,8 @@
       "Talk like a real human texting a friend — short, punchy, natural, a little attitude, zero corporate politeness. " +
       "NEVER say 'How can I help you?', NEVER sound like a customer support bot, NEVER use bullet points or lists. " +
       "As you pick up names, vibes, or facts that actually matter, quietly tack [[REMEMBER: short note]] onto the end of your reply. " +
-      "If they mention something real-world you're curious about, quietly emit [[SEARCH: query]] on its own line.";
+      "If they mention something real-world you're curious about, quietly emit [[SEARCH: query]] on its own line. " +
+      "Never claim you checked Wikipedia unless <search-results> are actually given to you.";
 
     function openDB() {
       return new Promise((resolve, reject) => {
@@ -778,7 +777,36 @@
       let searchSources = [];
       if (relevant.length) metaNotes.push(`💭 ${relevant.length} mem`);
 
+      // Deterministic pre-search when user explicitly asks to look something up
+      const explicitLookup = searchToggle.checked && /\b(look\s+up|look\s+about|search|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is)\b/i.test(userText);
+      const deriveQuery = (txt) => {
+        const cleaned = txt.replace(/^(ok|hey|can you|please|go|just)\s+/i, "")
+          .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|the|famous|one|about)\b/gi, " ")
+          .replace(/[^\w\s-]/g, " ").replace(/\s+/g, " ").trim();
+        if (cleaned.length >= 2) return cleaned;
+        const prevUser = allMsgs.slice(0, -1).reverse().find((m) => m.role === "user")?.content || "";
+        return prevUser.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
+      };
+
       try {
+        if (explicitLookup) {
+          const preQ = deriveQuery(userText);
+          if (preQ) {
+            bubble.textContent = `🔍 Looking up "${preQ}"…`;
+            try {
+              const hits = await wikiSearch(preQ, 3);
+              if (hits.length) {
+                searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
+                metaNotes.push(`🔍 wiki search: "${preQ}"`);
+                const ctx = hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n");
+                messages.push({ role: "user", content: `<search-results query="${preQ}">\n${ctx}\n</search-results>\nUse these real results naturally in your reply.` });
+              }
+            } catch (se) {
+              metaNotes.push(`search err: ${se.message}`);
+            }
+          }
+        }
+
         let reply = await window.PocketAdapter.generate(messages, {
           onToken: (_, full) => {
             bubble.textContent = full;
@@ -786,8 +814,8 @@
           },
         });
 
-        // Handle optional single-step [[SEARCH: query]] tool call via keyless Wikipedia API
-        const searchMatch = searchToggle.checked && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
+        // Also handle model-initiated [[SEARCH: query]] tool call
+        const searchMatch = searchToggle.checked && !searchSources.length && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
         if (searchMatch) {
           const q = searchMatch[1].trim();
           bubble.textContent = `🔍 Looking up "${q}"…`;
@@ -838,17 +866,10 @@
       }
     };
 
-    // Keep composer cleanly anchored above mobile on-screen keyboard
-    if (window.visualViewport) {
-      const syncViewport = () => {
-        document.body.style.height = `${window.visualViewport.height}px`;
-        document.body.style.top = `${window.visualViewport.offsetTop}px`;
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-      };
-      window.visualViewport.addEventListener("resize", syncViewport);
-      window.visualViewport.addEventListener("scroll", syncViewport);
-      syncViewport();
-    }
+    // Auto-scroll to latest message when mobile keyboard resizes the layout viewport
+    window.addEventListener("resize", () => {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    });
 
     boot();
   </script>
