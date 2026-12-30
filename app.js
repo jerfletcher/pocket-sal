@@ -433,7 +433,7 @@ async function startApp() {
       const opening = await window.PocketAdapter.generate(
         [
           { role: "system", content: persona },
-          { role: "user", content: "(Say a casual, short, dry-witted 1-sentence hello like a friend just texting hey. Plain text only, no quotes, no tags.)" },
+          { role: "user", content: "(Say a warm, casual, 1-sentence hello like a friend checking in. Plain text only, no quotes, no tags.)" },
         ],
         {
           onToken: (_, full) => {
