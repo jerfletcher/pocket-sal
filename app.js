@@ -421,8 +421,7 @@ async function startApp() {
   neuralRouter.load();
   try {
     await window.PocketAdapter.load(modelSelect.value, (txt) => {
-      const pct = txt.match(/(\d+(?:\.\d+)?)%/);
-      setActivity(pct ? `Downloading… ${Math.round(parseFloat(pct[1]))}%` : "Loading model…");
+      setActivity(txt || "Loading model…");
     });
     setStatusDot("ok", "Ready");
     const existing = await Store.listMessages();

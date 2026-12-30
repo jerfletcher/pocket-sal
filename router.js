@@ -216,10 +216,32 @@ const webllmAdapter = {
       ? modelId.replace("q4f16_1", "q4f32_1")
       : modelId;
     const { CreateMLCEngine } = await import("https://esm.run/@mlc-ai/web-llm");
-    this.engine = await CreateMLCEngine(resolvedId, {
-      initProgressCallback: (p) => onProgress?.(p.text || `${Math.round((p.progress || 0) * 100)}%`),
-    });
-    this.ready = true;
+    let lastErr;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        this.engine = await CreateMLCEngine(resolvedId, {
+          initProgressCallback: (p) => {
+            const pct = typeof p.progress === "number" ? Math.round(p.progress * 100) : null;
+            const shard = p.text?.match(/\[\d+\/\d+\]/)?.[0] || "";
+            if (pct !== null && pct >= 0 && pct <= 100) {
+              onProgress?.(`Downloading… ${pct}%${shard ? ` ${shard}` : ""}`);
+            } else {
+              onProgress?.(p.text || "Loading model…");
+            }
+          },
+        });
+        this.ready = true;
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || err);
+        const transient = /Cache\.add|network|fetch|Failed to load|timeout/i.test(msg);
+        if (!transient || attempt === 3) break;
+        onProgress?.(`Network hiccup, retrying (${attempt + 1}/3)…`);
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      }
+    }
+    throw lastErr;
   },
   async generate(messages, { onToken, signal } = {}) {
     const supportsThinking = Boolean(MODEL_MAP[this.modelId]?.thinking);

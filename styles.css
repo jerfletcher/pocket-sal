@@ -287,12 +287,11 @@ aside section {
 }
 #activityStrip.active { display: flex; }
 #activityHead {
-  width: auto;
-  align-self: flex-start;
+  width: 100%;
   max-width: 100%;
   min-height: 30px;
   padding: 4px 0;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 9px;
@@ -340,7 +339,7 @@ aside section {
   transform: none;
 }
 .act-text {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
