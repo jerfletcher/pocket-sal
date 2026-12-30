@@ -392,7 +392,7 @@
         const t = db.transaction(store, mode);
         const s = t.objectStore(store);
         const out = fn(s);
-        t.oncomplete = () => resolve(out?.result ?? out);
+        t.oncomplete = () => resolve(out && "result" in out ? out.result : out);
         t.onerror = () => reject(t.error);
       });
     }
@@ -620,13 +620,13 @@
     async function getWeatherLine() {
       const coords = await Store.getCoords();
       const city = await Store.getCity();
-      const cacheKey = coords ? `gps:${coords.lat.toFixed(2)},${coords.lon.toFixed(2)}` : city;
+      const cacheKey = coords && typeof coords.lat === "number" ? `gps:${coords.lat.toFixed(2)},${coords.lon.toFixed(2)}` : city;
       if (!cacheKey) return "";
       if (weatherCache.city === cacheKey && Date.now() - weatherCache.ts < 30 * 60 * 1000) {
         return weatherCache.text;
       }
       try {
-        const w = coords ? await weatherByCoords(coords.lat, coords.lon, "Nearby") : await weatherLookup(city);
+        const w = coords && typeof coords.lat === "number" ? await weatherByCoords(coords.lat, coords.lon, "Nearby") : await weatherLookup(city);
         const text = w ? w.snippet : "";
         weatherCache = { city: cacheKey, text, ts: Date.now() };
         return text;
@@ -691,7 +691,7 @@
     }
 
     function extractWeatherCity(userText) {
-      const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now)/i);
+      const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+and\b|\s+or\b|\s+also\b)/i);
       if (m) return m[1].trim();
       if (/\b(weather|forecast|how hot|how cold|raining)\b/i.test(userText)) return "__DEFAULT__";
       return "";
@@ -1338,7 +1338,7 @@
         if (routed.weatherCity) {
           const savedCoords = await Store.getCoords();
           const city = routed.weatherCity === "__DEFAULT__"
-            ? (savedCoords ? "__GPS__" : await Store.getCity())
+            ? (savedCoords && typeof savedCoords.lat === "number" ? "__GPS__" : await Store.getCity())
             : routed.weatherCity;
           if (city) {
             activeLabels.push("sky");
