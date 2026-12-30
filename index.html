@@ -651,7 +651,7 @@
       if (!explicit) return "";
       const cleaned = userText
         .replace(/^(ok|hey|can you|please|go|just)\s+/i, "")
-        .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did|the|famous|one|about)\b/gi, " ")
+        .replace(/\b(look\s+up|look\s+about|search|for|google|wikipedia|wiki|check\s+online|who\s+is|who\s+was|what\s+is|what\s+was|where\s+is|when\s+did|the|a|an|famous|one|about)\b/gi, " ")
         .replace(/[^\w\s-]/g, " ")
         .replace(/\s+/g, " ")
         .trim();
@@ -686,7 +686,9 @@
     function extractHNQuery(userText) {
       if (!/\b(hacker\s*news|hn\b|tech\s+news|ai\s+news|trending\s+in\s+tech|what'?s\s+trending)\b/i.test(userText)) return null;
       const m = userText.match(/\b(?:about|on|for)\s+([A-Za-z0-9\s.-]{2,40}?)(?:[?.!,]|$)/i);
-      return m ? m[1].trim() : "";
+      const q = m ? m[1].trim() : "";
+      if (!q || /^(hacker\s*news|hn|tech|tech\s*news|ai\s*news)$/i.test(q)) return "";
+      return q;
     }
 
     function extractTVQuery(userText) {
@@ -842,11 +844,11 @@
             } else if (decision.intent === "hacker_news") {
               result.hnQuery = "";
             } else if (decision.intent === "tv_show") {
-              const q = userText.replace(/[^\w\s:'-]/g, " ").trim().slice(0, 48);
-              if (q) result.tvQuery = q;
+              const kw = tokenize(userText).filter((t) => !/^(been|bingeing|watching|great|good|show|shows|series|lately|seen|watch|recommend|drama)$/.test(t));
+              result.tvQuery = kw.length ? kw.slice(0, 3).join(" ") : "Severance";
             } else if (decision.intent === "wiki_search") {
-              const q = userText.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
-              if (q) result.searchQuery = q;
+              const kw = tokenize(userText);
+              if (kw.length) result.searchQuery = kw.slice(0, 4).join(" ");
             }
           }
         }
