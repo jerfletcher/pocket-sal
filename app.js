@@ -1,5 +1,5 @@
 import { CONFIG } from "./config.js";
-import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages } from "./store.js";
+import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages, formatWhen } from "./store.js";
 import { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { MODELS, MODEL_MAP, neuralRouter, webllmAdapter } from "./router.js";
 import { runBrowserAB, formatABReport } from "./eval_browser.js";
@@ -41,6 +41,7 @@ async function maybeReflect(force = false) {
     let added = 0;
     const saved = [];
     const cleanedRaw = cleanDisplay(raw);
+    const maxId = allMsgs[allMsgs.length - 1]?.id || lastId;
     if (cleanedRaw && !/^\s*NONE\s*$/i.test(cleanedRaw)) {
       for (const line of cleanedRaw.split("\n")) {
         const clean = line
@@ -55,13 +56,12 @@ async function maybeReflect(force = false) {
           !/[<>[\]]/.test(clean) &&
           !/\b(think|wiktionary|disambiguation)\b/i.test(clean)
         ) {
-          await Store.addMemory(clean);
+          await Store.addMemory(clean, { sourceMsgId: maxId });
           saved.push(clean);
           added++;
         }
       }
     }
-    const maxId = allMsgs[allMsgs.length - 1]?.id || lastId;
     await Store.setLastReflectedId(maxId);
     if (added > 0) {
       await refreshMemories();
@@ -300,14 +300,24 @@ function renderMetaTag(div, meta, sources = []) {
   div.appendChild(wrap);
 }
 
-function appendBubble(role, content, meta = "", sources = []) {
+function appendBubble(role, content, meta = "", sources = [], msgId = null) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
+  if (msgId != null) div.dataset.msgId = String(msgId);
   div.textContent = content;
   renderMetaTag(div, meta, sources);
   messagesEl.appendChild(div);
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return div;
+}
+
+function jumpToMessage(msgId) {
+  const target = messagesEl.querySelector(`[data-msg-id="${CSS.escape(String(msgId))}"]`);
+  if (!target) return;
+  setDrawerOpen(false);
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.add("highlight");
+  setTimeout(() => target.classList.remove("highlight"), 1800);
 }
 
 async function refreshMemories() {
@@ -317,13 +327,39 @@ async function refreshMemories() {
   for (const m of mems.slice().reverse()) {
     const row = document.createElement("div");
     row.className = "mem-item";
+    const info = document.createElement("div");
+    info.style.cssText = "display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;";
     const span = document.createElement("span");
     span.textContent = m.text;
+    span.title = "Tap to edit";
+    span.style.cursor = "pointer";
+    span.onclick = async () => {
+      const next = prompt("Edit memory:", m.text);
+      if (next !== null && next.trim() && next.trim() !== m.text) {
+        await Store.updateMemory(m.id, next);
+        refreshMemories();
+      }
+    };
+    const meta = document.createElement("div");
+    meta.className = "mem-meta";
+    const ts = document.createElement("span");
+    ts.className = "badge";
+    const edited = m.updatedAt && m.ts && m.updatedAt - m.ts > 2000;
+    ts.textContent = `${edited ? "edited " : ""}${formatWhen(m.updatedAt || m.ts)}`;
+    meta.appendChild(ts);
+    if (m.sourceMsgId != null) {
+      const jump = document.createElement("a");
+      jump.className = "mem-jump";
+      jump.textContent = "jump ↗";
+      jump.onclick = (e) => { e.preventDefault(); jumpToMessage(m.sourceMsgId); };
+      meta.appendChild(jump);
+    }
+    info.append(span, meta);
     const del = document.createElement("button");
     del.textContent = "×";
     del.title = "Delete memory";
     del.onclick = async () => { await Store.deleteMemory(m.id); refreshMemories(); };
-    row.append(span, del);
+    row.append(info, del);
     memListEl.appendChild(row);
   }
 }
@@ -464,7 +500,7 @@ async function boot() {
       $("notifBtn").disabled = true;
     }
     const history = await Store.listMessages();
-    for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
+    for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || [], m.id ?? null);
     checkDueReminders().catch(() => {});
 
     const cached = await isModelCached(modelSelect.value);
@@ -666,8 +702,9 @@ $("composer").onsubmit = async (e) => {
   input.value = "";
   sendBtn.disabled = true;
 
-  appendBubble("user", userText);
-  await Store.addMessage("user", userText);
+  const userBubble = appendBubble("user", userText);
+  const userMsgId = await Store.addMessage("user", userText);
+  if (userMsgId != null) userBubble.dataset.msgId = String(userMsgId);
 
   const persona = await Store.getPersona();
   const allMems = await Store.listMemories();
@@ -735,7 +772,7 @@ $("composer").onsubmit = async (e) => {
     metaNotes.push(routed.source.replace("neural:", "Routed · "));
   }
   if (routed.fact) {
-    await Store.addMemory(routed.fact);
+    await Store.addMemory(routed.fact, { sourceMsgId: userMsgId ?? null });
     metaNotes.push(`Saved: ${routed.fact}`);
   }
 
@@ -908,7 +945,8 @@ $("composer").onsubmit = async (e) => {
     const metaStr = metaNotes.join(" · ");
     bubble.textContent = cleaned || reply;
     renderMetaTag(bubble, metaStr, searchSources);
-    await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources);
+    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources);
+    if (assistantMsgId != null) bubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
     // Run background reflection quietly after reply finishes (every 16 new messages)
     maybeReflect(false);

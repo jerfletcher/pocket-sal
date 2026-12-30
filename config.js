@@ -13,8 +13,10 @@ export const CONFIG = {
   historyNewTopic: 1,        // Max recent messages sent when topic shifted or a live tool fired
   maxHistoryReplyChars: 200, // Truncation cap on older assistant replies inside active history
   maxMemoryItems: 5,         // Top BM25 durable memories injected per turn
-  maxRecallItems: 3,         // Top BM25 <past-chat> snippets recalled from older turns
+  maxRecallItems: 3,         // Top BM25 <past-chat> snippet anchors recalled from older turns
+  recallWindowRadius: 1,     // Messages before/after each recall hit to include for multi-turn context
   maxRecallSnippetChars: 220,// Character cap per recalled <past-chat> snippet
+  memoryMergeOverlap: 0.7,   // Token Jaccard overlap at which a new memory updates an existing one instead of duplicating
   maxToolSteps: 2,           // Hard cap on extra bounded [[CALC:]] / [[SEARCH:]] follow-up rounds
   reflectEvery: 16,          // New messages between automatic background reflection/journaling runs
 

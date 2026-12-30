@@ -149,13 +149,50 @@ const Store = {
   async listMemories() {
     return tx("memories", "readonly", (s) => s.getAll());
   },
-  async addMemory(text) {
-    const clean = text.trim();
-    if (!clean) return;
+  async addMemory(text, { sourceMsgId = null } = {}) {
+    const clean = (text || "").trim();
+    if (!clean) return null;
+    const now = Date.now();
     const existing = await this.listMemories();
     const lower = clean.toLowerCase();
-    if (existing.some((m) => (m.text || "").toLowerCase() === lower)) return;
-    return tx("memories", "readwrite", (s) => s.add({ text: clean, ts: Date.now() }));
+    const newToks = new Set(tokenize(clean));
+
+    const match = existing.find((m) => {
+      const mLower = (m.text || "").toLowerCase();
+      if (mLower === lower) return true;
+      if (newToks.size < 2) return false;
+      const oldToks = new Set(tokenize(m.text));
+      if (!oldToks.size) return false;
+      let shared = 0;
+      for (const t of newToks) if (oldToks.has(t)) shared++;
+      const union = newToks.size + oldToks.size - shared;
+      return union > 0 && shared / union >= CONFIG.memoryMergeOverlap;
+    });
+
+    if (match) {
+      const updated = {
+        ...match,
+        text: clean.length > (match.text || "").length ? clean : match.text,
+        updatedAt: now,
+        sourceMsgId: match.sourceMsgId ?? sourceMsgId ?? null,
+      };
+      await tx("memories", "readwrite", (s) => s.put(updated));
+      return { id: match.id, merged: true };
+    }
+    const id = await tx("memories", "readwrite", (s) =>
+      s.add({ text: clean, ts: now, updatedAt: now, sourceMsgId: sourceMsgId ?? null })
+    );
+    return { id, merged: false };
+  },
+  async updateMemory(id, newText) {
+    const clean = (newText || "").trim();
+    if (!clean) return null;
+    const existing = await this.listMemories();
+    const hit = existing.find((m) => m.id === id);
+    if (!hit) return null;
+    const updated = { ...hit, text: clean, updatedAt: Date.now() };
+    await tx("memories", "readwrite", (s) => s.put(updated));
+    return updated;
   },
   async deleteMemory(id) {
     return tx("memories", "readwrite", (s) => s.delete(id));
@@ -218,7 +255,18 @@ const Store = {
     if (typeof data.persona === "string") await this.setPersona(data.persona);
     if (Array.isArray(data.memories)) {
       await tx("memories", "readwrite", (s) => s.clear());
-      for (const m of data.memories) if (m?.text) await this.addMemory(m.text);
+      for (const m of data.memories) {
+        if (m?.text) {
+          await tx("memories", "readwrite", (s) =>
+            s.add({
+              text: m.text.trim(),
+              ts: m.ts || Date.now(),
+              updatedAt: m.updatedAt || m.ts || Date.now(),
+              sourceMsgId: m.sourceMsgId ?? null,
+            })
+          );
+        }
+      }
     }
     if (Array.isArray(data.messages)) {
       await this.clearMessages();
@@ -263,26 +311,41 @@ function formatWhen(ts) {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 
-function topMessages(query, messages, k = 3) {
+function topMessages(query, messages, k = CONFIG.maxRecallItems) {
   const qTokens = tokenize(query).filter((t) => !/^(you|mentioned|earlier|yesterday|before|back|about|that|what|was|did|happen|remember|said|told|again|mean)$/.test(t));
   if (!qTokens.length || !messages.length) return [];
   const qSet = new Set(qTokens);
   const scored = [];
-  for (const m of messages) {
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
     const toks = tokenize(m.content);
     if (!toks.length) continue;
     let hits = 0;
     for (const t of new Set(toks)) if (qSet.has(t)) hits++;
     if (!hits) continue;
     const score = hits / Math.sqrt(toks.length + 2);
-    scored.push({ m, hits, score });
+    scored.push({ i, hits, score, ts: m.ts || 0 });
   }
-  scored.sort((a, b) => b.hits - a.hits || b.score - a.score || (b.m.ts || 0) - (a.m.ts || 0));
-  return scored.slice(0, k).map((x) => ({
-    role: x.m.role,
-    when: formatWhen(x.m.ts),
-    text: (x.m.content || "").replace(/\s+/g, " ").trim().slice(0, CONFIG.maxRecallSnippetChars),
-  }));
+  scored.sort((a, b) => b.hits - a.hits || b.score - a.score || b.ts - a.ts);
+  const anchors = scored.slice(0, k);
+  const radius = CONFIG.recallWindowRadius ?? 1;
+  const idxs = new Set();
+  for (const a of anchors) {
+    for (let j = Math.max(0, a.i - radius); j <= Math.min(messages.length - 1, a.i + radius); j++) {
+      idxs.add(j);
+    }
+  }
+  return [...idxs]
+    .sort((a, b) => a - b)
+    .map((idx) => {
+      const m = messages[idx];
+      return {
+        id: m.id ?? null,
+        role: m.role,
+        when: formatWhen(m.ts),
+        text: (m.content || "").replace(/\s+/g, " ").trim().slice(0, CONFIG.maxRecallSnippetChars),
+      };
+    });
 }
 
-export { DEFAULT_PERSONA, Store, tx, tokenize, topMemories, topMessages };
+export { DEFAULT_PERSONA, Store, tx, tokenize, topMemories, topMessages, formatWhen };
