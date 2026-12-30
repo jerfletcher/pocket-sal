@@ -38,6 +38,10 @@ const MODEL_MAP = Object.fromEntries(MODELS.map((m) => [m.id, m]));
 const neuralRouter = {
   pipe: null,
   protoVecs: null,
+  ortSess: null,
+  tokenizer: null,
+  labels: null,
+  mode: "cosine",
   loading: false,
   ready: false,
   async load() {
@@ -50,7 +54,34 @@ const neuralRouter = {
     this.loading = true;
     document.getElementById("routerStatus").textContent = "Warming up…";
     try {
-      const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0");
+      const { pipeline, AutoTokenizer } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0");
+      // 1) Try distilled clef-flash INT8 ONNX dual-head router first (23 MB, ~2ms WASM, tool + has_fact heads)
+      try {
+        const [labelsRes, ortMod, tok] = await Promise.all([
+          fetch("./router/labels.json"),
+          import("https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs"),
+          AutoTokenizer.from_pretrained(CONFIG.routerModelId),
+        ]);
+        if (labelsRes.ok && ortMod?.InferenceSession && tok) {
+          const meta = await labelsRes.json();
+          const sess = await ortMod.InferenceSession.create("./router/router_int8.onnx", {
+            executionProviders: ["wasm"],
+          });
+          this.ortSess = sess;
+          this.ort = ortMod;
+          this.tokenizer = tok;
+          this.labels = meta.tools;
+          this.mode = "distilled";
+          this.ready = true;
+          document.getElementById("routerStatus").textContent = "Ready (clef-int8)";
+          document.getElementById("routerStatus").className = "badge ok";
+          return;
+        }
+      } catch (e) {
+        console.warn("Distilled router unavailable, falling back to cosine:", e);
+      }
+
+      // 2) Fallback: MiniLM cosine prototype router
       this.pipe = await pipeline("feature-extraction", CONFIG.routerModelId, {
         dtype: "q8",
         device: "wasm",
@@ -70,6 +101,7 @@ const neuralRouter = {
         document.getElementById("routerStatus").textContent = "Basic mode";
         return;
       }
+      this.mode = "cosine";
       this.ready = true;
       document.getElementById("routerStatus").textContent = "Ready";
       document.getElementById("routerStatus").className = "badge ok";
@@ -80,7 +112,40 @@ const neuralRouter = {
     }
   },
   async classify(text) {
-    if (!this.ready || !this.pipe) return null;
+    if (!this.ready) return null;
+    if (this.mode === "distilled" && this.ortSess && this.tokenizer && this.labels) {
+      const enc = await this.tokenizer(text, { truncation: true, padding: false, max_length: 64 });
+      const idsData = enc.input_ids.data;
+      const maskData = enc.attention_mask.data;
+      const seq = idsData.length;
+      const idsBig = BigInt64Array.from(Array.from(idsData, (v) => BigInt(v)));
+      const maskBig = BigInt64Array.from(Array.from(maskData, (v) => BigInt(v)));
+      const feeds = {
+        input_ids: new this.ort.Tensor("int64", idsBig, [1, seq]),
+        attention_mask: new this.ort.Tensor("int64", maskBig, [1, seq]),
+      };
+      const out = await this.ortSess.run(feeds);
+      const logits = Array.from(out.tool_logits.data);
+      const factLogit = Number(out.fact_logit.data[0]);
+      const hasFact = 1 / (1 + Math.exp(-factLogit));
+      const maxL = Math.max(...logits);
+      const exps = logits.map((v) => Math.exp(v - maxL));
+      const sumE = exps.reduce((a, b) => a + b, 0);
+      const probs = exps.map((v) => v / sumE);
+      const chatIdx = this.labels.indexOf("chat");
+      const chatScore = chatIdx >= 0 ? probs[chatIdx] : 0;
+      const scores = this.labels
+        .map((intent, i) => ({ intent, score: probs[i], margin: probs[i] - chatScore }))
+        .filter((s) => s.intent !== "chat")
+        .sort((a, b) => b.score - a.score);
+      const best = scores[0];
+      const selected = best && best.score >= 0.35 && best.score > chatScore ? [best] : [];
+      if (!selected.length) {
+        return { intent: "chat", score: chatScore, chatScore, margin: best ? best.margin : 0, hasFact, selected: [], scores };
+      }
+      return { ...selected[0], chatScore, hasFact, selected, scores };
+    }
+    if (!this.pipe) return null;
     const out = await this.pipe(text, { pooling: "mean", normalize: true });
     const q = Array.from(out.data);
     let chatScore = -1;
@@ -106,9 +171,9 @@ const neuralRouter = {
     const hasLive = hits.some((h) => h.intent !== "wiki_search");
     const selected = hasLive ? hits.filter((h) => h.intent !== "wiki_search") : hits;
     if (!selected.length) {
-      return { intent: "chat", score: chatScore, chatScore, margin: best.margin, selected: [], scores };
+      return { intent: "chat", score: chatScore, chatScore, margin: best.margin, hasFact: 0, selected: [], scores };
     }
-    return { ...selected[0], chatScore, selected, scores };
+    return { ...selected[0], chatScore, hasFact: 0, selected, scores };
   },
   async similarity(a, b) {
     if (!this.ready || !this.pipe || !a || !b) return 1;
@@ -128,6 +193,7 @@ window.PocketRouter = {
     const result = {
       calls: [],
       fact: extractDurableFact(userText),
+      hasFact: 0,
       reminder: extractReminder(userText),
       source: "neural",
     };
@@ -173,6 +239,7 @@ window.PocketRouter = {
     // 3. Neural MiniLM multi-label decision engine (overlays every passing tool vs chat)
     if (!result.calls.length && !result.reminder && neuralRouter.ready) {
       const decision = await neuralRouter.classify(userText);
+      if (typeof decision?.hasFact === "number") result.hasFact = decision.hasFact;
       const picks = decision?.selected || [];
       const labels = [];
       for (const pick of picks) {
