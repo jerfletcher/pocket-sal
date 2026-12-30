@@ -191,16 +191,6 @@
       border: 1px solid var(--border);
     }
     form#composer input[type="text"]:focus { border-color: rgba(59, 130, 246, 0.6); }
-    aside {
-      border-left: 1px solid var(--border);
-      background: var(--surface);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 14px;
-      gap: 14px;
-    }
     aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); margin: 0 0 8px; }
     aside textarea { width: 100%; min-height: 104px; font-size: 12.5px; resize: vertical; background: var(--bg); }
     .mem-item {
@@ -251,6 +241,10 @@
     </main>
 
     <aside id="sidebar">
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;">Settings &amp; Memory</h2>
+        <button id="closeDrawerBtn" style="padding:2px 9px;" aria-label="Close">×</button>
+      </div>
       <section>
         <h2>Model</h2>
         <select id="modelSelect" title="Model" style="width:100%;max-width:none;">
@@ -296,6 +290,10 @@
         </div>
         <div class="row" style="margin-top:6px;">
           <button id="clearChatBtn" style="flex:1;">Clear Chat</button>
+          <button id="clearMemBtn" style="flex:1;">Clear Memory</button>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <button id="resetAllBtn" style="flex:1;color:var(--err);">Reset Everything</button>
         </div>
         <p class="badge" style="margin:8px 0 0;">
           All personas, memories, and chats stay in IndexedDB. Model weights cache in browser storage.
@@ -380,6 +378,14 @@
       },
       async clearMessages() {
         return tx("messages", "readwrite", (s) => s.clear());
+      },
+      async clearMemories() {
+        return tx("memories", "readwrite", (s) => s.clear());
+      },
+      async resetAll() {
+        await tx("meta", "readwrite", (s) => s.clear());
+        await tx("memories", "readwrite", (s) => s.clear());
+        await tx("messages", "readwrite", (s) => s.clear());
       },
       async exportAll() {
         return {
@@ -661,9 +667,29 @@
     $("clearChatBtn").onclick = async () => {
       await Store.clearMessages();
       messagesEl.innerHTML = "";
-      appendBubble("meta", "Chat cleared (memories & persona kept).");
+      appendBubble("meta", "Chat cleared.");
+    };
+    $("clearMemBtn").onclick = async () => {
+      await Store.clearMemories();
+      await refreshMemories();
+      appendBubble("meta", "Memory cleared.");
+    };
+    $("resetAllBtn").onclick = async () => {
+      await Store.resetAll();
+      personaInput.value = await Store.getPersona();
+      $("cityInput").value = "";
+      weatherCache = { city: "", text: "", ts: 0 };
+      await refreshMemories();
+      messagesEl.innerHTML = "";
+      $("sidebar").classList.remove("open");
+      if (window.PocketAdapter.ready) startApp();
+      else appendBubble("meta", "Reset to fresh.");
     };
     $("drawerBtn").onclick = () => $("sidebar").classList.toggle("open");
+    $("closeDrawerBtn").onclick = () => $("sidebar").classList.remove("open");
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") $("sidebar").classList.remove("open");
+    });
     $("exportBtn").onclick = async () => {
       const data = await Store.exportAll();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
