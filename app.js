@@ -1,5 +1,5 @@
 import { DEFAULT_PERSONA, Store, tx, topMemories } from "./store.js";
-import { TOOL_MAP, buildNowBlock, getWeatherLine, resetWeatherCache } from "./tools.js";
+import { TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { neuralRouter, webllmAdapter } from "./router.js";
 
 // -----------------------------------------------------------------------
@@ -470,29 +470,72 @@ $("composer").onsubmit = async (e) => {
       },
     });
 
-    // Also handle model-initiated [[SEARCH: query]] tool call
-    const searchMatch = searchToggle.checked && !searchSources.length && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
-    if (searchMatch) {
-      const q = searchMatch[1].trim();
-      bubble.textContent = `Looking up "${q}"…`;
-      try {
-        const hits = await wikiSearch(q, 3);
-        searchSources = hits.map((h) => ({ title: h.title, url: h.url }));
-        metaNotes.push(`Wikipedia · "${q}"`);
-        const ctx = hits.length
-          ? hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")
-          : "No results found.";
-        messages.push({ role: "assistant", content: reply });
-        messages.push({ role: "user", content: `<search-results query="${q}">\n${ctx}\n</search-results>\nAnswer concisely using these results.` });
-        reply = await window.PocketAdapter.generate(messages, {
-          onToken: (_, full) => {
-            bubble.textContent = full;
-            messagesEl.scrollTop = messagesEl.scrollHeight;
-          },
-        });
-      } catch (se) {
-        metaNotes.push(`search err: ${se.message}`);
+    // Bounded multi-step tool loop (max 2 extra steps: [[CALC: ...]] and/or [[SEARCH: ...]])
+    // Lets a non-thinking 1B model verify numbers/facts step-by-step without infinite loops.
+    const MAX_STEPS = 2;
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const calcMatch = reply.match(/\[\[CALC:\s*([^\]]+)\]\]/i);
+      const searchMatch = searchToggle.checked && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);
+      if (!calcMatch && !searchMatch) break;
+
+      const stepCtx = [];
+      const stepJobs = [];
+
+      if (calcMatch) {
+        const expr = calcMatch[1].trim();
+        stepJobs.push(
+          Promise.resolve().then(() => {
+            try {
+              const val = safeCalc(expr);
+              if (val !== null) {
+                metaNotes.push(`Calc · ${expr} = ${val}`);
+                stepCtx.push(`<calc-result expression="${expr}">${val}</calc-result>`);
+              } else {
+                stepCtx.push(`<calc-error>Could not evaluate "${expr}"</calc-error>`);
+              }
+            } catch (ce) {
+              stepCtx.push(`<calc-error>${ce.message}</calc-error>`);
+            }
+          })
+        );
       }
+
+      if (searchMatch) {
+        const q = searchMatch[1].trim();
+        bubble.textContent = `Looking up "${q}"…`;
+        stepJobs.push(
+          wikiSearch(q, 3)
+            .then((hits) => {
+              if (hits.length) {
+                searchSources.push(...hits.map((h) => ({ title: h.title, url: h.url })));
+                metaNotes.push(`Wikipedia · "${q}"`);
+                stepCtx.push(`<search-results query="${q}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`);
+              } else {
+                stepCtx.push(`<search-results query="${q}">No results found.</search-results>`);
+              }
+            })
+            .catch((se) => metaNotes.push(`search err: ${se.message}`))
+        );
+      }
+
+      await Promise.allSettled(stepJobs);
+      if (!stepCtx.length) break;
+
+      messages.push({ role: "assistant", content: reply });
+      messages.push({
+        role: "user",
+        content: stepCtx.join("\n\n") + "\nUse this exact result. If you need one more step, emit [[CALC: ...]] or [[SEARCH: ...]]; otherwise give your final natural reply.",
+      });
+      reply = await window.PocketAdapter.generate(messages, {
+        onToken: (_, full) => {
+          bubble.textContent = full
+            .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
+            .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
+            .replace(/\[\[CALC:\s*[^\]]+\]\]/gi, "")
+            .trim() || "…";
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        },
+      });
     }
 
     // Handle [[REMEMBER: fact]] saves into IndexedDB
@@ -507,6 +550,7 @@ $("composer").onsubmit = async (e) => {
     const cleaned = reply
       .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
       .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
+      .replace(/\[\[CALC:\s*[^\]]+\]\]/gi, "")
       .trim();
 
     const metaStr = metaNotes.join(" · ");

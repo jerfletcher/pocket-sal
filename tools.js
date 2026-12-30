@@ -461,4 +461,4 @@ const TOOL_MAP = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
 window.PocketTools = TOOLS;
 
 
-export { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, weatherLookup, extractDurableFact, extractReminder, resetWeatherCache };
+export { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, weatherLookup, wikiSearch, safeCalc, extractDurableFact, extractReminder, resetWeatherCache };
