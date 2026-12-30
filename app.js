@@ -482,6 +482,8 @@ $("importFile").onchange = async (e) => {
 
 function cleanDisplay(text) {
   return (text || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
     .replace(/\[\[(?:REMEMBER|NAME|PERSONA|SEARCH|CALC):\s*[^\]]+\]\]/gi, "")
     .replace(/^["“\s]+|["”\s]+$/g, "")
     .trim();
@@ -717,14 +719,7 @@ $("composer").onsubmit = async (e) => {
         metaNotes.push(`Saved: ${fact}`);
       }
     }
-    const cleaned = reply
-      .replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "")
-      .replace(/\[\[NAME:\s*[^\]]+\]\]/gi, "")
-      .replace(/\[\[PERSONA:\s*[^\]]+\]\]/gi, "")
-      .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
-      .replace(/\[\[CALC:\s*[^\]]+\]\]/gi, "")
-      .replace(/^["“]+|["”]+$/g, "")
-      .trim();
+    const cleaned = cleanDisplay(reply);
 
     const metaStr = metaNotes.join(" · ");
     bubble.textContent = cleaned || reply;
