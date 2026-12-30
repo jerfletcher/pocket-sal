@@ -25,15 +25,21 @@ async function wikiSearch(query, limit = 3) {
 }
 
 async function weatherByCoords(lat, lon, label = "Here") {
-  const w = await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`);
+  const w = await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=5&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`);
   const cur = w?.current || {};
   const temp = Math.round(cur.temperature_2m);
   if (!Number.isFinite(temp)) return null;
   const cond = WMO[cur.weather_code] || "mild";
-  const hi = Math.round(w?.daily?.temperature_2m_max?.[0]);
-  const lo = Math.round(w?.daily?.temperature_2m_min?.[0]);
-  const rain = w?.daily?.precipitation_probability_max?.[0];
-  const summary = `${label}: ${temp}°F, ${cond} (high ${hi}°F / low ${lo}°F, wind ${Math.round(cur.wind_speed_10m || 0)} mph${rain != null ? `, rain ${rain}%` : ""})`;
+  const d = w?.daily || {};
+  const days = (d.time || []).slice(0, 5).map((iso, i) => {
+    const dt = new Date(iso + "T12:00:00");
+    const day = dt.toLocaleDateString("en-US", { weekday: "short" });
+    const hi = Math.round(d.temperature_2m_max?.[i]);
+    const lo = Math.round(d.temperature_2m_min?.[i]);
+    const rain = d.precipitation_probability_max?.[i];
+    return `${day} ${hi}/${lo}°F${rain != null ? ` (${rain}% rain)` : ""}`;
+  });
+  const summary = `${label} now: ${temp}°F, ${cond}, wind ${Math.round(cur.wind_speed_10m || 0)} mph. Next 5 days: ${days.join(" | ")}`;
   return {
     title: `${label} ${temp}°F`,
     snippet: sanitizeCtx(summary),
@@ -174,8 +180,11 @@ function extractReminder(userText) {
 }
 
 function extractDurableFact(userText) {
-  const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i work (?:as|at|in)|i love|i hate|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n]{2,80})/i);
-  return m ? m[0].replace(/^remember(?: that)?\s+/i, "").trim() : "";
+  const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i'?m (?:just )?in|i work (?:as|at|in)|i love|i hate|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n,]{2,60})/i);
+  if (m) return m[0].replace(/^remember(?: that)?\s+/i, "").trim();
+  const mine = userText.match(/\bmine(?:\s+is|'s)\s+([a-z0-9\s-]{2,25})/i);
+  if (mine) return `User's choice: ${mine[1].trim()}`;
+  return "";
 }
 
 // Safe pure-JS arithmetic parser (no eval / no Function — zero arbitrary JS execution)

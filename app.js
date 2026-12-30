@@ -239,17 +239,17 @@ async function startApp() {
       const opening = await window.PocketAdapter.generate(
         [
           { role: "system", content: persona },
-          { role: "user", content: "(You just woke up locally inside this person's browser — no cloud, no servers, whatever you say and remember stays saved right here on their device. Give a short, natural, dry, high-personality first text blinking awake, mentioning casually that you're running local here in the browser, and ask who they are.)" },
+          { role: "user", content: "(Say a casual, short, witty first text like a friend just saying hey. 1–2 sentences, no quotation marks, no AI/robot clichés.)" },
         ],
         {
           onToken: (_, full) => {
-            wakeBubble.textContent = full.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
+            wakeBubble.textContent = full.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").replace(/^["“]+|["”]+$/g, "").trim();
             messagesEl.scrollTop = messagesEl.scrollHeight;
           },
         }
       );
-      const cleanOpen = opening.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
-      wakeBubble.textContent = cleanOpen || "…whoa. Ok, I'm awake. Living right inside your browser, apparently — no cloud, just us, and whatever you tell me stays right here. Who are you?";
+      const cleanOpen = opening.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").replace(/^["“]+|["”]+$/g, "").trim();
+      wakeBubble.textContent = cleanOpen || "Hey, I'm finally up. What kind of day are we having?";
       await Store.addMessage("assistant", wakeBubble.textContent, "");
     }
   } catch (err) {
@@ -480,7 +480,20 @@ $("composer").onsubmit = async (e) => {
   const relevant = topMemories(userText, allMems, 5);
   const allMsgs = await Store.listMessages();
   const prevMsg = allMsgs.length >= 2 ? allMsgs[allMsgs.length - 2] : null;
-  const history = allMsgs.slice(-8);
+  const prevUserMsg = [...allMsgs].slice(0, -1).reverse().find((m) => m.role === "user");
+
+  // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
+  const routed = await window.PocketRouter.route(userText, allMsgs);
+  const topicSim = prevUserMsg && neuralRouter.ready ? await neuralRouter.similarity(prevUserMsg.content, userText) : 1;
+  const topicShifted = prevUserMsg && topicSim < 0.28;
+
+  // Keep context tight so a 1B model never drowns in stale news/topics from earlier turns
+  const hasLiveTool = routed.calls.some((c) => ["weather", "hacker_news", "world_news", "tv_show", "wiki_search"].includes(c.id));
+  const rawHistory = topicShifted || hasLiveTool ? allMsgs.slice(-1) : allMsgs.slice(-4);
+  const history = rawHistory.map((m) => ({
+    role: m.role,
+    content: m.role === "assistant" && m.content.length > 200 ? m.content.slice(0, 200).trim() + "…" : m.content,
+  }));
 
   const nowBlock = await buildNowBlock(prevMsg?.ts);
   const memBlock = relevant.length
@@ -488,16 +501,14 @@ $("composer").onsubmit = async (e) => {
     : "";
   const messages = [
     { role: "system", content: persona + nowBlock + memBlock },
-    ...history.map((m) => ({ role: m.role, content: m.content })),
+    ...history,
   ];
 
   const bubble = appendBubble("assistant", "…");
   let metaNotes = [];
   let searchSources = [];
   if (relevant.length) metaNotes.push(`${relevant.length} mem`);
-
-  // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
-  const routed = await window.PocketRouter.route(userText, allMsgs);
+  if (topicShifted) metaNotes.push("new topic");
   if (routed.reminder) {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
     await refreshReminders();
@@ -550,7 +561,9 @@ $("composer").onsubmit = async (e) => {
       if (ctxBlocks.length) {
         messages.push({
           role: "user",
-          content: ctxBlocks.join("\n\n") + "\nWeave these real results naturally and concisely into your reply.",
+          content:
+            ctxBlocks.join("\n\n") +
+            `\nAnswer ONLY the user's latest message ("${userText}") using these exact real results. Keep it to 1-3 short casual sentences, no quotes, and do NOT bring up unrelated earlier topics.`,
         });
       }
     }
@@ -669,6 +682,7 @@ $("composer").onsubmit = async (e) => {
       .replace(/\[\[PERSONA:\s*[^\]]+\]\]/gi, "")
       .replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "")
       .replace(/\[\[CALC:\s*[^\]]+\]\]/gi, "")
+      .replace(/^["“]+|["”]+$/g, "")
       .trim();
 
     const metaStr = metaNotes.join(" · ");

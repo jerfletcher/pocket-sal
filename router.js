@@ -81,6 +81,16 @@ const neuralRouter = {
     }
     return { ...selected[0], chatScore, selected, scores };
   },
+  async similarity(a, b) {
+    if (!this.ready || !this.pipe || !a || !b) return 1;
+    const [va, vb] = await Promise.all([
+      this.pipe(a, { pooling: "mean", normalize: true }),
+      this.pipe(b, { pooling: "mean", normalize: true }),
+    ]);
+    let dot = 0;
+    for (let i = 0; i < va.data.length; i++) dot += va.data[i] * vb.data[i];
+    return dot;
+  },
 };
 window.PocketNeuralRouter = neuralRouter;
 
