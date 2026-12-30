@@ -16,6 +16,10 @@ async function maybeReflect(force = false) {
 
   reflecting = true;
   try {
+    const existing = await Store.listMemories();
+    const existingBlock = existing.length
+      ? "\nAlready remembered (do NOT repeat these):\n" + existing.slice(-20).map((m) => `- ${m.text}`).join("\n")
+      : "";
     const transcript = unreflected
       .slice(-16)
       .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${m.content}`)
@@ -24,18 +28,21 @@ async function maybeReflect(force = false) {
       {
         role: "system",
         content:
-          "You are quietly journaling a few durable memories from this conversation. " +
+          "You are quietly journaling genuinely NEW durable memories from this conversation. " +
           "Output ONLY 0 to 3 short bullet lines (each under 12 words) of lasting facts, names, preferences, shows/topics they or you like, or inside jokes worth remembering. " +
-          "If nothing durable happened, output NONE.",
+          "If nothing genuinely new happened, output NONE." +
+          existingBlock,
       },
       { role: "user", content: transcript },
     ]);
     let added = 0;
+    const saved = [];
     if (!/^\s*NONE\s*$/i.test(raw)) {
       for (const line of raw.split("\n")) {
         const clean = line.replace(/^[-*•\d.)\s]+/, "").trim();
         if (clean.length >= 4 && clean.length <= 120 && !/^NONE$/i.test(clean)) {
           await Store.addMemory(clean);
+          saved.push(clean);
           added++;
         }
       }
@@ -45,12 +52,41 @@ async function maybeReflect(force = false) {
     if (added > 0) {
       await refreshMemories();
       appendBubble("meta", `Noted · ${added} saved`);
+      // Quiet background curiosity: look up one newly noticed topic when online
+      if (navigator.onLine !== false && saved.length) {
+        maybeExplore(saved[0]);
+      }
     }
     return added;
   } catch {
     return 0;
   } finally {
     reflecting = false;
+  }
+}
+
+let exploring = false;
+async function maybeExplore(seedText) {
+  if (exploring || navigator.onLine === false) return;
+  exploring = true;
+  try {
+    const query = seedText
+      .replace(/\b(likes?|loves?|wants?|prefers?|enjoys?|user|they|name is|lives in|favorite|show|watching|about|their|my)\b/gi, " ")
+      .replace(/[^\w\s'-]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 48);
+    if (query.length < 3) return;
+    const hits = await wikiSearch(query, 1);
+    if (!hits.length) return;
+    const spark = `Read about ${hits[0].title}: ${hits[0].snippet.slice(0, 90)}`;
+    await Store.addMemory(spark);
+    await refreshMemories();
+    appendBubble("meta", `Explored "${hits[0].title}" quietly`, "", [{ title: hits[0].title, url: hits[0].url }]);
+  } catch {
+    // Silent when offline or unreachable
+  } finally {
+    exploring = false;
   }
 }
 
@@ -432,9 +468,16 @@ $("composer").onsubmit = async (e) => {
 
   try {
     // Fire all routed tools concurrently in parallel via the TOOLS registry
+    const isOffline = navigator.onLine === false;
     const activeCalls = routed.calls.filter((c) => {
       const tool = TOOL_MAP[c.id];
-      return tool && (!tool.requiresSearchToggle || searchToggle.checked);
+      if (!tool) return false;
+      if (tool.requiresSearchToggle && !searchToggle.checked) return false;
+      if (isOffline && tool.id !== "math") {
+        metaNotes.push("Offline · using memory");
+        return false;
+      }
+      return true;
     });
     if (activeCalls.length) {
       const labels = activeCalls.map((c) => TOOL_MAP[c.id].label);
