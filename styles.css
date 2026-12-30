@@ -256,6 +256,22 @@ aside section {
   padding: 8px 12px;
   text-align: center;
 }
+.msg .sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.msg .sources a {
+  color: var(--tag-link);
+  text-decoration: none;
+  background: var(--tag-link-bg);
+  border: 1px solid var(--tag-link-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+}
+.msg .sources a:hover { filter: brightness(0.95); }
 .msg .tag {
   display: none;
   font-size: 11px;

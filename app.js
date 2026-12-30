@@ -316,15 +316,9 @@ function extractThink(text) {
 }
 
 function renderMetaTag(div, meta, sources = []) {
-  if (!meta && (!sources || !sources.length)) return;
-  const wrap = document.createElement("div");
-  wrap.className = "tag";
-  if (meta) {
-    const span = document.createElement("span");
-    span.textContent = meta;
-    wrap.appendChild(span);
-  }
-  if (Array.isArray(sources)) {
+  if (Array.isArray(sources) && sources.length) {
+    const links = document.createElement("div");
+    links.className = "sources";
     for (const s of sources) {
       if (!s?.url || !/^https?:\/\//i.test(s.url)) continue;
       const a = document.createElement("a");
@@ -332,9 +326,16 @@ function renderMetaTag(div, meta, sources = []) {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.textContent = `${s.title || "source"} ↗`;
-      wrap.appendChild(a);
+      links.appendChild(a);
     }
+    if (links.childNodes.length) div.appendChild(links);
   }
+  if (!meta) return;
+  const wrap = document.createElement("div");
+  wrap.className = "tag";
+  const span = document.createElement("span");
+  span.textContent = meta;
+  wrap.appendChild(span);
   div.appendChild(wrap);
 }
 
@@ -820,6 +821,20 @@ $("composer").onsubmit = async (e) => {
     metaNotes.push(`${recalled.length} recall`);
     setActivity(`Looked back at ${recalled.length} earlier turn${recalled.length > 1 ? "s" : ""}`);
   }
+  // If user asks for "the article" / "link" / "source", carry forward recent sources so we never claim there's no link
+  if (/\b(article|link|url|source|read it|where(?:'s| is) that)\b/i.test(userText)) {
+    const prevWithSrc = [...allMsgs].slice(0, -1).reverse().find((m) => m.role === "assistant" && Array.isArray(m.sources) && m.sources.length);
+    if (prevWithSrc) {
+      const topSrc = prevWithSrc.sources.slice(0, 3);
+      searchSources.push(...topSrc);
+      mergeIntoLastUser(
+        "Sources we just pulled:\n" + topSrc.map((s) => `- ${s.title}: ${s.url}`).join("\n") +
+        "\nPoint the user to the relevant link(s) below."
+      );
+      setActivity("Pulled recent source links");
+    }
+  }
+
   if (routed.reminder) {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
     await refreshReminders();

@@ -304,7 +304,7 @@ function extractHNQuery(userText) {
   if (!/\b(hacker\s*news|hn\b|tech\s+news|ai\s+news|trending\s+in\s+tech|what'?s\s+trending)\b/i.test(userText)) return null;
   const m = userText.match(/\b(?:about|on|for)\s+([A-Za-z0-9\s.-]{2,40}?)(?:[?.!,]|$)/i);
   const q = m ? m[1].trim() : "";
-  if (!q || /^(hacker\s*news|hn|tech|tech\s*news|ai\s*news)$/i.test(q)) return "";
+  if (!q || /^(?:in\s+|on\s+|about\s+)?(?:hacker\s*news|hn|tech|tech\s*news|ai\s*news|the\s+news)$/i.test(q)) return "";
   return q;
 }
 
