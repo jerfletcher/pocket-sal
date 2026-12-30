@@ -192,11 +192,13 @@ const webllmAdapter = {
     this.ready = true;
   },
   async generate(messages, { onToken, signal } = {}) {
+    const enableThinking = localStorage.getItem("pocket_thinking") === "1";
     const chunks = await this.engine.chat.completions.create({
       messages,
       stream: true,
       temperature: 0.7,
-      max_tokens: 384,
+      max_tokens: enableThinking ? 512 : 256,
+      extra_body: { enable_thinking: enableThinking },
     });
     let full = "";
     for await (const chunk of chunks) {

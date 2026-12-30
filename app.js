@@ -163,6 +163,13 @@ const personaInput = $("personaInput");
 const memListEl = $("memList");
 const memCountEl = $("memCount");
 const searchToggle = $("searchToggle");
+const thinkingToggle = $("thinkingToggle");
+if (thinkingToggle) {
+  thinkingToggle.checked = localStorage.getItem("pocket_thinking") === "1";
+  thinkingToggle.onchange = () => {
+    localStorage.setItem("pocket_thinking", thinkingToggle.checked ? "1" : "0");
+  };
+}
 const activityStrip = $("activityStrip");
 
 function setActivity(text) {
