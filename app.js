@@ -228,6 +228,10 @@ async function boot() {
   personaInput.value = await Store.getPersona();
   $("cityInput").value = await Store.getCity();
   $("reflexUrlInput").value = await Store.getReflexUrl();
+  const savedModel = await tx("meta", "readonly", (s) => s.get("model_id"));
+  if (savedModel && [...modelSelect.options].some((o) => o.value === savedModel)) {
+    modelSelect.value = savedModel;
+  }
   const routerPref = await tx("meta", "readonly", (s) => s.get("neural_router"));
   $("routerToggle").checked = routerPref !== false;
   await refreshMemories();
@@ -248,6 +252,11 @@ loadBtn.onclick = () => startApp();
 $("savePersonaBtn").onclick = async () => {
   await Store.setPersona(personaInput.value.trim() || DEFAULT_PERSONA);
   appendBubble("meta", "Persona saved locally.");
+};
+modelSelect.onchange = async () => {
+  await tx("meta", "readwrite", (s) => s.put(modelSelect.value, "model_id"));
+  $("sidebar").classList.remove("open");
+  startApp();
 };
 $("saveCityBtn").onclick = async () => {
   const city = $("cityInput").value.trim();
