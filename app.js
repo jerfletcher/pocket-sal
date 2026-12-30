@@ -168,12 +168,24 @@ const activityStrip = $("activityStrip");
 function setActivity(text) {
   if (!activityStrip) return;
   if (!text) {
-    activityStrip.textContent = "";
+    activityStrip.innerHTML = "";
     activityStrip.classList.remove("active");
   } else {
-    activityStrip.textContent = text;
+    let span = activityStrip.querySelector(".act-text");
+    if (!span) {
+      span = document.createElement("span");
+      span.className = "act-text";
+      activityStrip.appendChild(span);
+    }
+    span.textContent = text;
     activityStrip.classList.add("active");
   }
+}
+
+function extractThink(text) {
+  const m = (text || "").match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
+  if (!m) return "";
+  return m[1].replace(/\s+/g, " ").trim().slice(-240);
 }
 
 function setTyping(bubble) {
@@ -612,9 +624,15 @@ $("composer").onsubmit = async (e) => {
     setActivity("Writing…");
     let reply = await window.PocketAdapter.generate(messages, {
       onToken: (_, full) => {
+        const think = extractThink(full);
         const txt = cleanDisplay(full);
-        if (txt) bubble.textContent = txt;
-        else setTyping(bubble);
+        if (txt) {
+          bubble.textContent = txt;
+          setActivity("Writing…");
+        } else {
+          setTyping(bubble);
+          if (think) setActivity(`Thinking · ${think}`);
+        }
         messagesEl.scrollTop = messagesEl.scrollHeight;
       },
     });
@@ -678,9 +696,15 @@ $("composer").onsubmit = async (e) => {
       setActivity("Writing…");
       reply = await window.PocketAdapter.generate(messages, {
         onToken: (_, full) => {
+          const think = extractThink(full);
           const txt = cleanDisplay(full);
-          if (txt) bubble.textContent = txt;
-          else setTyping(bubble);
+          if (txt) {
+            bubble.textContent = txt;
+            setActivity("Writing…");
+          } else {
+            setTyping(bubble);
+            if (think) setActivity(`Thinking · ${think}`);
+          }
           messagesEl.scrollTop = messagesEl.scrollHeight;
         },
       });
