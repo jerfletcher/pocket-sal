@@ -1,5 +1,5 @@
 import { CONFIG } from "./config.js";
-import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages, formatWhen } from "./store.js";
+import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages, tokenize, formatWhen } from "./store.js";
 import { TOOLS, TOOL_MAP, buildNowBlock, buildToolBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { MODELS, MODEL_MAP, neuralRouter, webllmAdapter } from "./router.js";
 import { runBrowserAB, formatABReport } from "./eval_browser.js";
@@ -27,17 +27,19 @@ async function maybeReflect(force = false) {
       .map((m) => `${m.role === "user" ? "Them" : "Me"}: ${cleanDisplay(m.content)}`)
       .filter((line) => line.length > 5)
       .join("\n");
-    const raw = await window.PocketAdapter.generate([
-      {
-        role: "system",
-        content:
-          "You are quietly journaling genuinely NEW durable memories from this conversation. " +
-          "Output ONLY 0 to 3 short plain-text lines (each under 12 words) of lasting facts, names, preferences, or topics worth remembering. " +
-          "No tags, no brackets, no XML. If nothing genuinely new happened, output NONE." +
-          existingBlock,
-      },
-      { role: "user", content: transcript },
-    ]);
+    const raw = await window.PocketAdapter.generate(
+      normalizeChatMessages([
+        {
+          role: "system",
+          content:
+            "Extract 0 to 3 genuinely NEW lasting personal facts about the user (name, location, pets, job, preferences, habits, goals, plans) from the user's messages. " +
+            "Write each as one short plain-text line under 12 words starting with 'User: '. " +
+            "Ignore questions, tool outputs, and small talk. If nothing new was stated, output NONE." +
+            existingBlock,
+        },
+        { role: "user", content: transcript },
+      ])
+    );
     let added = 0;
     const saved = [];
     const cleanedRaw = cleanDisplay(raw);
@@ -49,10 +51,13 @@ async function maybeReflect(force = false) {
           .replace(/\[\[[^\]]*\]\]/g, "")
           .replace(/<[^>]*>/g, "")
           .trim();
+        const body = clean.replace(/^user\s*:\s*/i, "").trim();
         if (
-          clean.length >= 6 &&
+          body.length >= 4 &&
           clean.length <= 100 &&
-          !/^NONE$/i.test(clean) &&
+          !/^(?:assistant|bot|ai|me)\s*:/i.test(clean) &&
+          !/^(?:none|nothing|n\/a|no new|user)$/i.test(body) &&
+          !/\?\s*$/.test(body) &&
           !/[<>[\]]/.test(clean) &&
           !/\b(think|wiktionary|disambiguation)\b/i.test(clean)
         ) {
@@ -315,6 +320,33 @@ function extractThink(text) {
   return m[1].replace(/\s+/g, " ").trim().slice(-240);
 }
 
+// Select only the source chips whose titles are actually referenced in the assistant reply.
+// Deduplicates by URL and avoids dumping 6-7 unrelated links when only 1-2 stories were discussed.
+function selectRelevantSources(replyText, candidateSources, maxLinks = 3) {
+  const seen = new Set();
+  const unique = [];
+  for (const s of candidateSources || []) {
+    if (!s?.url || !/^https?:\/\//i.test(s.url) || seen.has(s.url)) continue;
+    seen.add(s.url);
+    unique.push(s);
+  }
+  if (unique.length <= 1) return unique;
+  const replyTokens = new Set(tokenize(replyText || ""));
+  if (!replyTokens.size) return unique.slice(0, 1);
+  const scored = unique.map((s) => {
+    const titleTokens = tokenize(s.title || "").filter((w) => w.length >= 3);
+    if (!titleTokens.length) return { s, hits: 0, ratio: 0 };
+    const hits = titleTokens.filter((w) => replyTokens.has(w)).length;
+    return { s, hits, ratio: hits / titleTokens.length };
+  });
+  const matched = scored
+    .filter((x) => x.hits >= 2 || (x.hits >= 1 && x.ratio >= 0.34))
+    .sort((a, b) => b.hits - a.hits || b.ratio - a.ratio)
+    .slice(0, maxLinks)
+    .map((x) => x.s);
+  return matched;
+}
+
 function renderMetaTag(div, meta, sources = []) {
   if (Array.isArray(sources) && sources.length) {
     const links = document.createElement("div");
@@ -548,6 +580,22 @@ async function boot() {
     for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || [], m.id ?? null);
     checkDueReminders().catch(() => {});
 
+    // Handle Android/Chrome PWA Web Share Target (?title=&text=&url=)
+    const sp = new URLSearchParams(location.search);
+    const sharedUrl = (sp.get("url") || "").trim();
+    const sharedText = (sp.get("text") || "").trim();
+    const sharedTitle = (sp.get("title") || "").trim();
+    if (sharedUrl || sharedText || sharedTitle) {
+      const urlInText = sharedUrl || (sharedText.match(/https?:\/\/\S+/i)?.[0] || "");
+      const body = [sharedTitle, sharedText].filter((v) => v && v !== urlInText).join(" — ").trim();
+      const draft = urlInText
+        ? (body ? `${body}\n${urlInText}` : `Summarize this: ${urlInText}`)
+        : body;
+      const inputEl = $("promptInput");
+      if (inputEl && draft) inputEl.value = draft;
+      window.history.replaceState({}, "", location.pathname);
+    }
+
     const cached = await isModelCached(modelSelect.value);
     if (cached) {
       neuralRouter.load();
@@ -738,14 +786,46 @@ function cleanDisplay(text) {
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/<think>[\s\S]*$/gi, "")
     .replace(/<\/?think>/gi, "")
-    .replace(/\[\[[\s\S]*?\]\]/g, "")
+    .replace(/\[\[[\s\S]*?\]\]\}*/g, "")
     .replace(/\[\[[^\]]*$/g, "")
+    // Strip hallucinated markdown/bare URLs from LLM text (real verified links render as chips below)
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]*\)/gi, "$1")
+    .replace(/https?:\/\/[^\s)>"']+/gi, "")
+    .replace(/^\s*(?:HN-Results|BBC World|TVMaze|TV shows matching\s+"[^"]+"|Weather\s*[-–:])\s*:?\s*/i, "")
     .trim();
   // Only unwrap quotes if the ENTIRE reply is wrapped in one matching pair (preserves interior quotes like "Severance" and "Foo")
   if ((out.startsWith('"') && out.endsWith('"') && out.slice(1, -1).indexOf('"') === -1) ||
       (out.startsWith('“') && out.endsWith('”') && out.slice(1, -1).indexOf('”') === -1)) {
     out = out.slice(1, -1).trim();
   }
+  return out;
+}
+
+// Strict alternation helper so Gemma 3 / Gemma 4 chat templates never throw HTTP 400
+// on a leading assistant greeting or consecutive same-role messages.
+function normalizeChatMessages(rawMsgs) {
+  const sysParts = [];
+  const turns = [];
+  for (const m of rawMsgs || []) {
+    if (!m || !m.content) continue;
+    if (m.role === "system") {
+      sysParts.push(String(m.content));
+      continue;
+    }
+    if (!turns.length && m.role === "assistant") {
+      sysParts.push(`Your opening message to the user was: "${String(m.content).slice(0, 200)}"`);
+      continue;
+    }
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === m.role) {
+      prev.content += "\n\n" + m.content;
+    } else {
+      turns.push({ role: m.role, content: String(m.content) });
+    }
+  }
+  const out = [];
+  if (sysParts.length) out.push({ role: "system", content: sysParts.join("\n\n") });
+  out.push(...turns);
   return out;
 }
 
@@ -834,8 +914,9 @@ $("composer").onsubmit = async (e) => {
       const topSrc = prevWithSrc.sources.slice(0, 3);
       searchSources.push(...topSrc);
       mergeIntoLastUser(
-        "Sources we just pulled:\n" + topSrc.map((s) => `- ${s.title}: ${s.url}`).join("\n") +
-        "\nPoint the user to the relevant link(s) below."
+        "Sources attached right below your reply (clickable links — do not write URLs):\n" +
+        topSrc.map((s) => `- ${s.title}`).join("\n") +
+        "\nName the relevant headline and let the user know the clickable link is right below your reply."
       );
       setActivity("Pulled recent source links");
     }
@@ -913,7 +994,7 @@ $("composer").onsubmit = async (e) => {
     const genStart = performance.now();
     let firstTokenAt = 0;
     setActivity("Writing…");
-    let reply = await window.PocketAdapter.generate(messages, {
+    let reply = await window.PocketAdapter.generate(normalizeChatMessages(messages), {
       onToken: (_, full) => {
         if (!firstTokenAt && full) firstTokenAt = performance.now();
         const think = extractThink(full);
@@ -947,9 +1028,9 @@ $("composer").onsubmit = async (e) => {
               const val = safeCalc(expr);
               if (val !== null) {
                 metaNotes.push(`Calc · ${expr} = ${val}`);
-                stepCtx.push(`<calc-result expression="${expr}">${val}</calc-result>`);
+                stepCtx.push(`Exact math result for ${expr}: ${val}`);
               } else {
-                stepCtx.push(`<calc-error>Could not evaluate "${expr}"</calc-error>`);
+                stepCtx.push(`Could not evaluate "${expr}".`);
               }
             } catch (ce) {
               stepCtx.push(`<calc-error>${ce.message}</calc-error>`);
@@ -967,9 +1048,9 @@ $("composer").onsubmit = async (e) => {
               if (hits.length) {
                 searchSources.push(...hits.map((h) => ({ title: h.title, url: h.url })));
                 metaNotes.push(`Wikipedia · "${q}"`);
-                stepCtx.push(`<search-results query="${q}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`);
+                stepCtx.push(`Lookup results for "${q}":\n${hits.map((h) => `- ${h.title}: ${h.snippet}`).join("\n")}`);
               } else {
-                stepCtx.push(`<search-results query="${q}">No results found.</search-results>`);
+                stepCtx.push(`No lookup results found for "${q}".`);
               }
             })
             .catch((se) => metaNotes.push(`search err: ${se.message}`))
@@ -985,7 +1066,7 @@ $("composer").onsubmit = async (e) => {
         content: stepCtx.join("\n\n") + "\nUse this exact result. If you need one more step, emit [[CALC: ...]] or [[SEARCH: ...]]; otherwise give your final natural reply.",
       });
       setActivity("Writing…");
-      reply = await window.PocketAdapter.generate(messages, {
+      reply = await window.PocketAdapter.generate(normalizeChatMessages(messages), {
         onToken: (_, full) => {
           const think = extractThink(full);
           const txt = cleanDisplay(full);
@@ -1050,12 +1131,16 @@ $("composer").onsubmit = async (e) => {
     metaNotes.push(`${totalSec.toFixed(1)}s · ${tps} tok/s`);
 
     const metaStr = metaNotes.join(" · ");
+    const shownSources = selectRelevantSources(cleaned || reply, searchSources, 3);
     const outBubble = ensureBubble();
     outBubble.textContent = cleaned || reply;
-    renderMetaTag(outBubble, metaStr, searchSources);
-    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources, [...activityLines], modelSelect.value, trace);
+    renderMetaTag(outBubble, metaStr, shownSources);
+    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, shownSources, [...activityLines], modelSelect.value, trace);
     if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
+    // Run lightweight background reflection automatically every CONFIG.reflectEvery messages
+    // so casual personal facts get saved without brittle regex templates.
+    setTimeout(() => { maybeReflect(false).catch(() => {}); }, 50);
   } catch (err) {
     ensureBubble().textContent = `Error: ${err.message}`;
   } finally {

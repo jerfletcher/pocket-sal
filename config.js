@@ -19,7 +19,7 @@ export const CONFIG = {
   memoryMergeOverlap: 0.7,   // Token Jaccard overlap at which a new memory updates an existing one instead of duplicating
   maxToolSteps: 2,           // Hard cap on extra bounded [[CALC:]] / [[SEARCH:]] follow-up rounds
   enableToolTags: true,      // Inject [[CALC:]] / [[SEARCH:]] DSL instructions in Turn 0 system prompt
-  reflectEvery: 16,          // New messages between automatic background reflection/journaling runs
+  reflectEvery: 4,           // New messages between automatic background reflection/journaling runs (2 exchanges)
 
   // --- Inference defaults (System 1) ---
   temperature: 0.7,          // Sampling temperature for conversational replies

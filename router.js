@@ -4,12 +4,19 @@ import { TOOLS, TOOL_MAP, extractDurableFact, extractReminder } from "./tools.js
 
 const MODELS = [
   {
-    id: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
-    name: "Llama 3.2 1B",
-    desc: "non-thinking, best chat (default)",
-    size: "~700 MB",
-    thinking: false,
+    id: "Qwen3.5-0.8B-q4f16_1-MLC",
+    name: "Qwen 3.5 0.8B",
+    desc: "best phone default, fastest",
+    size: "~426 MB",
+    thinking: true,
     default: true,
+  },
+  {
+    id: "Qwen3-1.7B-q4f16_1-MLC",
+    name: "Qwen 3 1.7B",
+    desc: "best overall quality, laptop",
+    size: "~1.0 GB",
+    thinking: true,
   },
   {
     id: "LFM2.5-1.2B-Instruct-q4f16_1-MLC",
@@ -24,13 +31,6 @@ const MODELS = [
     desc: "non-thinking, flagship/laptop",
     size: "~1.2 GB",
     thinking: false,
-  },
-  {
-    id: "Qwen3.5-0.8B-q4f16_1-MLC",
-    name: "Qwen 3.5 0.8B",
-    desc: "thinking, smallest",
-    size: "~426 MB",
-    thinking: true,
   },
 ];
 const MODEL_MAP = Object.fromEntries(MODELS.map((m) => [m.id, m]));

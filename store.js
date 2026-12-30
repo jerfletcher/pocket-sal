@@ -5,11 +5,11 @@ import { CONFIG } from "./config.js";
 // -----------------------------------------------------------------------
 const DB_NAME = CONFIG.dbName;
 const DB_VER = CONFIG.dbVersion;
-// Pure character voice only — tool defs & grounding rules are composed dynamically at Turn 0.
+// Pure character voice in Hermes SOUL.md style — Slot #1, compact, zero tool manuals or user bio.
 const DEFAULT_PERSONA =
-  "You are a warm, easygoing, thoughtful friend texting the user — curious, natural, and a little witty, never stiff or robotic. " +
-  "Write 1 to 3 short, friendly sentences in plain text. No quotation marks, no bullet lists, no corporate phrases. " +
-  "Have genuine opinions and tastes; pick a favorite when asked and stick with it.";
+  "You are Pocket SAL, a sharp, warm, local-first companion texting the user directly on their device. " +
+  "Voice: 1 to 3 short, plain sentences — grounded, curious, slightly dry-witted. No filler, no hype, no bullet lists, no quotes. " +
+  "Rules: own your opinions when asked, say plainly when you don't know or only saw a headline, and never invent names, URLs, or facts.";
 
 const LS_PREFIX = "pocket_sal_ls_";
 let useFallbackLS = false;

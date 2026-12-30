@@ -148,10 +148,7 @@ async function buildNowBlock(lastTs) {
     hour: "numeric", minute: "2-digit",
   });
   const gap = formatGap(lastTs);
-  const wxFull = await getWeatherLine();
-  // Keep ambient weather to 1 short line (full 5-day forecast only runs via the weather tool)
-  const wxShort = wxFull ? wxFull.split(". Next ")[0] : "";
-  return `\n\n[Current time: ${nowStr}. ${gap}.${wxShort ? ` Local weather: ${wxShort}.` : ""}]`;
+  return `\n\n[Current time: ${nowStr}. ${gap}.]`;
 }
 
 
@@ -301,10 +298,10 @@ function extractWeatherCity(userText) {
 }
 
 function extractHNQuery(userText) {
-  if (!/\b(hacker\s*news|hn\b|tech\s+news|ai\s+news|trending\s+in\s+tech|what'?s\s+trending)\b/i.test(userText)) return null;
+  if (!/\b(hacker\s*news|hn\b|tech\s+news|ai\s+news|trending\s+in\s+tech|what'?s\s+trending|in\s+tech)\b/i.test(userText)) return null;
   const m = userText.match(/\b(?:about|on|for)\s+([A-Za-z0-9\s.-]{2,40}?)(?:[?.!,]|$)/i);
   const q = m ? m[1].trim() : "";
-  if (!q || /^(?:in\s+|on\s+|about\s+)?(?:hacker\s*news|hn|tech|tech\s*news|ai\s*news|the\s+news)$/i.test(q)) return "";
+  if (!q || /^(?:in\s+|on\s+|about\s+|going\s+)?(?:hacker\s*news|hn|tech|tech\s*news|ai\s*news|the\s+news)$/i.test(q) || /^in\s+/i.test(q)) return "";
   return q;
 }
 
@@ -352,7 +349,7 @@ async function fetchPageExcerpt(url, maxChars = 1200) {
 function extractUrl(userText, allMsgs) {
   const explicit = (userText || "").match(/https?:\/\/[^\s<>)"']+/i);
   if (explicit) return explicit[0].replace(/[.,!?;:]+$/, "");
-  if (/\b(tell me more|read (?:it|that|the article|this)|summarize (?:it|that|this)|what(?:'s| is) (?:in|on) (?:the |that )?(?:article|link|page|story)|more detail|open (?:it|that))\b/i.test(userText || "")) {
+  if (/\b(tell me more|what'?s up with that|read (?:it|that|the article|this)|summarize (?:it|that|this)|what(?:'s| is) (?:in|on) (?:the |that )?(?:article|link|page|story)|what(?:'s| is) the (?:article|link|source)|link to it|where(?:'s| is) (?:the |that )?(?:link|article|source)|more detail|open (?:it|that))\b/i.test(userText || "")) {
     const prev = [...(allMsgs || [])].slice(0, -1).reverse().find((m) => m.role === "assistant" && Array.isArray(m.sources) && m.sources.length);
     return prev?.sources?.[0]?.url || null;
   }
@@ -380,7 +377,7 @@ const TOOLS = [
       return {
         meta: `Calc · ${expr} = ${val}`,
         sources: [],
-        ctx: `<calc-result expression="${expr}">${val}</calc-result>`,
+        ctx: `Exact math result for ${expr}: ${val}`,
       };
     },
   },
@@ -409,7 +406,7 @@ const TOOLS = [
       return {
         meta: target === "__GPS__" ? "Weather · Nearby" : `Weather · ${target}`,
         sources: [{ title: w.title, url: w.url }],
-        ctx: `<weather-data>\n${w.snippet}\n</weather-data>`,
+        ctx: `Live weather forecast:\n${w.snippet}`,
       };
     },
   },
@@ -432,7 +429,7 @@ const TOOLS = [
       return {
         meta: `HN${q ? ` · "${q}"` : ""}`,
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `Top Hacker News stories right now (clickable links are attached below your reply — never say there's no article):\n${hits.map((h) => `- ${h.title}`).join("\n")}`,
+        ctx: `Top Hacker News stories right now (clickable links appear automatically below your reply — do not write URLs):\n${hits.map((h) => `- ${h.title}`).join("\n")}`,
       };
     },
   },
@@ -455,7 +452,7 @@ const TOOLS = [
       return {
         meta: "BBC World",
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `Latest BBC World headlines (clickable links are attached below your reply — never say there's no article):\n${hits.map((h) => `- ${h.snippet.slice(0, 140)}`).join("\n")}`,
+        ctx: `Latest BBC World headlines (clickable links appear automatically below your reply — do not write URLs):\n${hits.map((h) => `- ${h.snippet.slice(0, 140)}`).join("\n")}`,
       };
     },
   },
@@ -474,9 +471,14 @@ const TOOLS = [
     neuralQuery: (t) => {
       const direct = extractTVQuery(t);
       if (direct) return direct;
-      const stop = /^(been|bingeing|watching|great|good|bad|show|shows|series|lately|seen|watch|recommend|drama|comedy|episode|episodes|season|finale|different|another|same|other|netflix|hulu|apple|max|prime|movie|film|that|this|they|them|their|really|pretty|actually)$/;
-      const kw = tokenize(t).filter((w) => !stop.test(w));
-      return kw.length ? kw.slice(0, 3).join(" ") : null;
+      // Only fall back to TVMaze search when the prompt contains a real title-like noun,
+      // never on conversational follow-ups ("What show?", "What episode?", "That's a different show?")
+      const stop = /^(what|whats|which|who|how|was|were|did|didn|does|been|bingeing|watching|great|good|bad|show|shows|series|lately|seen|watch|recommend|drama|comedy|episode|episodes|season|finale|different|another|same|other|netflix|hulu|apple|max|prime|movie|film|that|this|they|them|their|really|pretty|actually|about|just|but|you|your|have|with|from|into|like|love|hate|best|favorite|new|old|tell|more|link|article|news|tech|going|crazy|yes|yeah|nah|nope)$/;
+      const kw = tokenize(t).filter((w) => w.length >= 3 && !stop.test(w));
+      if (!kw.length) return null;
+      // Require at least one capitalized word (likely a show title) when extractTVQuery didn't match
+      const hasProper = /\b[A-Z][a-zA-Z0-9'-]{2,}\b/.test(t.replace(/^\s*[A-Z][a-z]+/, ""));
+      return hasProper ? kw.slice(0, 3).join(" ") : null;
     },
     async run(q) {
       const hits = await tvSearch(q, 3);
@@ -510,6 +512,44 @@ const TOOLS = [
         meta: `Read · ${host}`,
         sources: [{ title: host, url }],
         ctx: `Excerpt from ${host}:\n${text}`,
+      };
+    },
+  },
+  {
+    id: "device_info",
+    label: "device status",
+    title: "Device Status",
+    desc: "Battery, network, screen, timezone",
+    prototypes: [
+      "what is my battery level or is my phone charging",
+      "am I online on wifi or cellular data",
+      "what time zone or device info am I on",
+      "check my connection speed and battery status",
+    ],
+    match: (t) => (/\b(battery|charging|wifi|wi-fi|cellular|connection|device\s+(?:info|status)|time\s*zone|offline|online)\b/i.test(t) ? true : null),
+    neuralQuery: () => true,
+    async run() {
+      const parts = [];
+      try {
+        if (typeof navigator.getBattery === "function") {
+          const b = await navigator.getBattery();
+          parts.push(`Battery: ${Math.round(b.level * 100)}% (${b.charging ? "charging" : "not charging"})`);
+        }
+      } catch {}
+      try {
+        const c = navigator.connection;
+        if (c?.effectiveType) parts.push(`Network: ${c.effectiveType}${c.saveData ? " (data saver)" : ""}`);
+      } catch {}
+      parts.push(`Online: ${navigator.onLine === false ? "no" : "yes"}`);
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (tz) parts.push(`Timezone: ${tz}`);
+      } catch {}
+      parts.push(`Screen: ${window.innerWidth}x${window.innerHeight}`);
+      return {
+        meta: "Device Status",
+        sources: [],
+        ctx: `Current device status: ${parts.join(" · ")}`,
       };
     },
   },
@@ -560,8 +600,8 @@ function buildToolBlock(isEnabledFn) {
   const active = TOOLS.filter((t) => (isEnabledFn ? isEnabledFn(t.id) : true));
   const lines = [
     "Answer the user's latest message directly using only real facts given in the conversation.",
-    "Clickable source links appear automatically below your reply when tools run — never claim there is no article or link.",
-    "If you only saw a headline or short summary, say so honestly instead of inventing details.",
+    "Clickable source links appear automatically below your reply when tools run — do not write URLs or claim there is no article or link.",
+    "If you only saw a headline or short summary, say so honestly instead of inventing extra names, quotes, or details.",
   ];
   if (active.length) {
     lines.unshift(`Active tools (handled automatically before you reply): ${active.map((t) => t.title || t.label).join(", ")}.`);
