@@ -200,8 +200,8 @@ const Store = {
   async listMessages() {
     return tx("messages", "readonly", (s) => s.getAll());
   },
-  async addMessage(role, content, meta = "", sources = [], activity = []) {
-    return tx("messages", "readwrite", (s) => s.add({ role, content, meta, sources, activity, ts: Date.now() }));
+  async addMessage(role, content, meta = "", sources = [], activity = [], model = "") {
+    return tx("messages", "readwrite", (s) => s.add({ role, content, meta, sources, activity, model, ts: Date.now() }));
   },
   async clearMessages() {
     return tx("messages", "readwrite", (s) => s.clear());
@@ -243,8 +243,9 @@ const Store = {
     await tx("messages", "readwrite", (s) => s.clear());
     await tx("reminders", "readwrite", (s) => s.clear());
   },
-  async exportAll() {
+  async exportAll(activeModel = "") {
     return {
+      model: activeModel || (await tx("meta", "readonly", (s) => s.get("model_id"))) || "",
       persona: await this.getPersona(),
       memories: await this.listMemories(),
       messages: await this.listMessages(),
@@ -284,7 +285,7 @@ function tokenize(s) {
 }
 function topMemories(query, memories, k = 5) {
   const qTokens = tokenize(query);
-  if (!qTokens.length || !memories.length) return memories.slice(-k);
+  if (!qTokens.length || !memories.length) return [];
   const qSet = new Set(qTokens);
   const scored = memories.map((m) => {
     const toks = tokenize(m.text);
@@ -294,8 +295,7 @@ function topMemories(query, memories, k = 5) {
     return { m, score };
   });
   scored.sort((a, b) => b.score - a.score || b.m.ts - a.m.ts);
-  const matched = scored.filter((x) => x.score > 0).slice(0, k).map((x) => x.m);
-  return matched.length ? matched : memories.slice(-3);
+  return scored.filter((x) => x.score > 0).slice(0, k).map((x) => x.m);
 }
 
 

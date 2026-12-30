@@ -172,7 +172,7 @@ window.PocketRouter = {
       for (const pick of picks) {
         const tool = TOOL_MAP[pick.intent];
         if (!tool) continue;
-        const arg = tool.neuralQuery?.(userText) ?? tool.match(userText, allMsgs);
+        const arg = tool.neuralQuery?.(userText, allMsgs) ?? tool.match(userText, allMsgs);
         if (arg !== null && arg !== undefined) {
           result.calls.push({ id: tool.id, arg });
           labels.push(`${pick.intent}(${pick.score.toFixed(2)},+${pick.margin.toFixed(2)})`);

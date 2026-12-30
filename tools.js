@@ -148,8 +148,10 @@ async function buildNowBlock(lastTs) {
     hour: "numeric", minute: "2-digit",
   });
   const gap = formatGap(lastTs);
-  const wx = await getWeatherLine();
-  return `\n\n<now>\ntime: ${nowStr}\ngap: ${gap}${wx ? `\nweather: ${wx}` : ""}\n</now>`;
+  const wxFull = await getWeatherLine();
+  // Keep ambient weather to 1 short line (full 5-day forecast only runs via the weather tool)
+  const wxShort = wxFull ? wxFull.split(". Next ")[0] : "";
+  return `\n\n[Current time: ${nowStr}. ${gap}.${wxShort ? ` Local weather: ${wxShort}.` : ""}]`;
 }
 
 
@@ -181,10 +183,12 @@ function extractReminder(userText) {
 }
 
 function extractDurableFact(userText) {
-  const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i'?m (?:just )?in|i work (?:as|at|in)|i love|i hate|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n,]{2,60})/i);
+  const m = userText.match(/\b(?:my name is|i'?m called|call me|i live in|i work (?:as|at|in)|my favorite \w+ is|remember(?: that)?)\s+([^.!?;\n,]{2,60})/i);
   if (m) return m[0].replace(/^remember(?: that)?\s+/i, "").trim();
-  const mine = userText.match(/\bmine(?:\s+is|'s)\s+([a-z0-9\s-]{2,25})/i);
-  if (mine) return `User's choice: ${mine[1].trim()}`;
+  const city = userText.match(/\bi'?m (?:just )?in ([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+)?)\b/);
+  if (city && !/^(The|My|Hurry|Trouble|Bed|Pain|Class|Work|Line|Love|Here)$/.test(city[1])) {
+    return `User is in ${city[1].trim()}`;
+  }
   return "";
 }
 
@@ -393,14 +397,14 @@ const TOOLS = [
       "what are developers talking about today",
     ],
     match: (t) => extractHNQuery(t),
-    neuralQuery: () => "",
+    neuralQuery: (t) => extractHNQuery(t) || "",
     async run(q) {
       const hits = await hnSearch(q, 3);
       if (!hits.length) return null;
       return {
         meta: `HN${q ? ` · "${q}"` : ""}`,
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `<hn-results>\n${hits.map((h) => `- ${h.title}`).join("\n")}\n</hn-results>`,
+        ctx: `Top Hacker News stories right now:\n${hits.map((h) => `- ${h.title}`).join("\n")}`,
       };
     },
   },
@@ -423,7 +427,7 @@ const TOOLS = [
       return {
         meta: "BBC World",
         sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-        ctx: `<world-news>\n${hits.map((h) => `- ${h.title}`).join("\n")}\n</world-news>`,
+        ctx: `Latest BBC World headlines:\n${hits.map((h) => `- ${h.snippet.slice(0, 140)}`).join("\n")}`,
       };
     },
   },
@@ -440,8 +444,11 @@ const TOOLS = [
     ],
     match: (t) => extractTVQuery(t) || null,
     neuralQuery: (t) => {
-      const kw = tokenize(t).filter((w) => !/^(been|bingeing|watching|great|good|show|shows|series|lately|seen|watch|recommend|drama)$/.test(w));
-      return kw.length ? kw.slice(0, 3).join(" ") : "Severance";
+      const direct = extractTVQuery(t);
+      if (direct) return direct;
+      const stop = /^(been|bingeing|watching|great|good|bad|show|shows|series|lately|seen|watch|recommend|drama|comedy|episode|episodes|season|finale|different|another|same|other|netflix|hulu|apple|max|prime|movie|film|that|this|they|them|their|really|pretty|actually)$/;
+      const kw = tokenize(t).filter((w) => !stop.test(w));
+      return kw.length ? kw.slice(0, 3).join(" ") : null;
     },
     async run(q) {
       const hits = await tvSearch(q, 3);
@@ -449,7 +456,7 @@ const TOOLS = [
       return {
         meta: `TVMaze · "${q}"`,
         sources: hits.map((h) => ({ title: h.title, url: h.url })),
-        ctx: `<tv-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</tv-results>`,
+        ctx: `TV shows matching "${q}":\n${hits.map((h) => `- ${h.snippet.slice(0, 160)}`).join("\n")}`,
       };
     },
   },
@@ -474,7 +481,9 @@ const TOOLS = [
       /\b(look\s+up|search|wikipedia|wiki|who\s+(?:is|was|wrote|discovered|invented|built|directed|founded|won|created)|what\s+(?:is|was|element|capital|year|country|city)|in\s+what\s+year|when\s+(?:did|was)|where\s+(?:is|was)|which\s+\w+\s+(?:is|was|has|won))\b/i.test(t)
         ? extractLookupQuery(t, msgs) || null
         : null,
-    neuralQuery: (t) => {
+    neuralQuery: (t, msgs) => {
+      const q = extractLookupQuery(t, msgs);
+      if (q) return q;
       const kw = tokenize(t);
       return kw.length ? kw.slice(0, 4).join(" ") : null;
     },
@@ -484,7 +493,7 @@ const TOOLS = [
       return {
         meta: `${source === "reflex" ? "Reflex · " : ""}Wikipedia · "${q}"`,
         sources: hits.map((h) => ({ title: h.title, url: h.url })),
-        ctx: `<search-results query="${q}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`,
+        ctx: `Wikipedia info for "${q}":\n${hits.map((h) => `- ${h.title}: ${h.snippet.slice(0, 150)}`).join("\n")}`,
       };
     },
   },

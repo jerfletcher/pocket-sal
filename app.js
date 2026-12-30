@@ -707,7 +707,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") setDrawerOpen(false);
 });
 $("exportBtn").onclick = async () => {
-  const data = await Store.exportAll();
+  const data = await Store.exportAll(modelSelect.value);
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -728,14 +728,19 @@ $("importFile").onchange = async (e) => {
 };
 
 function cleanDisplay(text) {
-  return (text || "")
+  let out = (text || "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/<think>[\s\S]*$/gi, "")
     .replace(/<\/?think>/gi, "")
     .replace(/\[\[[\s\S]*?\]\]/g, "")
     .replace(/\[\[[^\]]*$/g, "")
-    .replace(/^["“\s]+|["”\s]+$/g, "")
     .trim();
+  // Only unwrap quotes if the ENTIRE reply is wrapped in one matching pair (preserves interior quotes like "Severance" and "Foo")
+  if ((out.startsWith('"') && out.endsWith('"') && out.slice(1, -1).indexOf('"') === -1) ||
+      (out.startsWith('“') && out.endsWith('”') && out.slice(1, -1).indexOf('”') === -1)) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
 }
 
 $("composer").onsubmit = async (e) => {
@@ -761,11 +766,9 @@ $("composer").onsubmit = async (e) => {
   // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
   const routed = await window.PocketRouter.route(userText, allMsgs);
   const topicSim = prevUserMsg && neuralRouter.ready ? await neuralRouter.similarity(prevUserMsg.content, userText) : 1;
-  const topicShifted = prevUserMsg && topicSim < CONFIG.topicShiftThreshold;
-
-  // Keep context tight so a 1B model never drowns in stale news/topics from earlier turns
-  const hasLiveTool = routed.calls.some((c) => ["weather", "hacker_news", "world_news", "tv_show", "wiki_search"].includes(c.id));
-  const rawHistory = topicShifted || hasLiveTool
+  // Keep context tight & conversational: never wipe the immediately prior exchange on a short follow-up
+  const topicShifted = prevUserMsg && userText.split(/\s+/).length >= 5 && topicSim < CONFIG.topicShiftThreshold;
+  const rawHistory = topicShifted
     ? allMsgs.slice(-CONFIG.historyNewTopic)
     : allMsgs.slice(-CONFIG.historyOnTopic);
   const history = rawHistory.map((m) => ({
@@ -777,20 +780,25 @@ $("composer").onsubmit = async (e) => {
 
   const nowBlock = await buildNowBlock(prevMsg?.ts);
   const memBlock = relevant.length
-    ? "\n\n<local-memory>\n" + relevant.map((m) => `- ${m.text}`).join("\n") + "\n</local-memory>"
+    ? "\n\nRemembered facts:\n" + relevant.map((m) => `- ${m.text}`).join("\n")
     : "";
 
-  // On-demand local session search: pull only relevant older turns (never stale walls)
+  // On-demand local session search: pull only relevant older turns (never duplicate active history)
   const olderPool = allMsgs.slice(0, Math.max(0, allMsgs.length - rawHistory.length));
-  const recalled = !hasLiveTool ? topMessages(userText, olderPool, CONFIG.maxRecallItems) : [];
+  const recalled = topMessages(userText, olderPool, CONFIG.maxRecallItems);
   const recallBlock = recalled.length
-    ? "\n\n<past-chat>\n" + recalled.map((r) => `- [${r.when}] ${r.role}: ${r.text}`).join("\n") + "\n</past-chat>"
+    ? "\n\nEarlier in this chat:\n" + recalled.map((r) => `- [${r.when}] ${r.role}: ${r.text}`).join("\n")
     : "";
 
   const messages = [
     { role: "system", content: persona + nowBlock + memBlock + recallBlock },
     ...history,
   ];
+  const mergeIntoLastUser = (extra) => {
+    const last = messages[messages.length - 1];
+    if (last && last.role === "user") last.content += "\n\n" + extra;
+    else messages.push({ role: "user", content: extra });
+  };
 
   let bubble = null;
   const ensureBubble = () => {
@@ -815,10 +823,7 @@ $("composer").onsubmit = async (e) => {
     await Store.addReminder(routed.reminder.text, routed.reminder.dueAt);
     await refreshReminders();
     metaNotes.push(`Reminder (${routed.reminder.label})`);
-    messages.push({
-      role: "user",
-      content: `<reminder-saved>Saved local reminder for ${routed.reminder.label} from now: "${routed.reminder.text}". Acknowledge casually in character.</reminder-saved>`,
-    });
+    mergeIntoLastUser(`[Saved a local reminder for ${routed.reminder.label} from now: ${routed.reminder.text}. Acknowledge briefly.]`);
   }
   if (routed.source?.startsWith("neural:")) {
     metaNotes.push(routed.source.replace("neural:", "Routed · "));
@@ -866,12 +871,10 @@ $("composer").onsubmit = async (e) => {
         setActivity(`Got ${val.meta}`);
       }
       if (ctxBlocks.length) {
-        messages.push({
-          role: "user",
-          content:
-            ctxBlocks.join("\n\n") +
-            `\nAnswer "${userText}" directly by naming 1-2 SPECIFIC headlines, titles, or numbers from above. Never give a vague summary like "checking updates".`,
-        });
+        mergeIntoLastUser(
+          ctxBlocks.join("\n\n") +
+          "\nUse the exact details above to answer directly (name specific titles or numbers when relevant, never echo headings)."
+        );
       }
     }
 
@@ -1010,11 +1013,9 @@ $("composer").onsubmit = async (e) => {
     const outBubble = ensureBubble();
     outBubble.textContent = cleaned || reply;
     renderMetaTag(outBubble, metaStr, searchSources);
-    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources, [...activityLines]);
+    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources, [...activityLines], modelSelect.value);
     if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
-    // Run background reflection quietly after reply finishes (every 16 new messages)
-    maybeReflect(false);
   } catch (err) {
     ensureBubble().textContent = `Error: ${err.message}`;
   } finally {

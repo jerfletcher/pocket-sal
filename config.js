@@ -9,9 +9,9 @@ export const CONFIG = {
   topicShiftThreshold: 0.28, // Previous-vs-current user message similarity below which older history is pruned
 
   // --- Context window & memory hygiene ---
-  historyOnTopic: 4,         // Max recent messages sent when staying on the same topic
-  historyNewTopic: 1,        // Max recent messages sent when topic shifted or a live tool fired
-  maxHistoryReplyChars: 200, // Truncation cap on older assistant replies inside active history
+  historyOnTopic: 6,         // Max recent messages sent when staying on the same topic
+  historyNewTopic: 2,        // Max recent messages sent when topic shifted (keeps latest user turn + prior reply)
+  maxHistoryReplyChars: 420, // Truncation cap on older assistant replies inside active history
   maxMemoryItems: 5,         // Top BM25 durable memories injected per turn
   maxRecallItems: 3,         // Top BM25 <past-chat> snippet anchors recalled from older turns
   recallWindowRadius: 1,     // Messages before/after each recall hit to include for multi-turn context
