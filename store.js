@@ -169,17 +169,24 @@ const Store = {
     });
 
     if (match) {
+      const nextText = clean.length > (match.text || "").length ? clean : match.text;
+      const revs = Array.isArray(match.revisions) ? [...match.revisions] : [];
+      if (nextText !== match.text) {
+        revs.push({ text: match.text, ts: match.updatedAt || match.ts || now });
+        if (revs.length > 5) revs.shift();
+      }
       const updated = {
         ...match,
-        text: clean.length > (match.text || "").length ? clean : match.text,
+        text: nextText,
         updatedAt: now,
         sourceMsgId: match.sourceMsgId ?? sourceMsgId ?? null,
+        revisions: revs,
       };
       await tx("memories", "readwrite", (s) => s.put(updated));
       return { id: match.id, merged: true };
     }
     const id = await tx("memories", "readwrite", (s) =>
-      s.add({ text: clean, ts: now, updatedAt: now, sourceMsgId: sourceMsgId ?? null })
+      s.add({ text: clean, ts: now, updatedAt: now, sourceMsgId: sourceMsgId ?? null, revisions: [] })
     );
     return { id, merged: false };
   },
@@ -189,7 +196,12 @@ const Store = {
     const existing = await this.listMemories();
     const hit = existing.find((m) => m.id === id);
     if (!hit) return null;
-    const updated = { ...hit, text: clean, updatedAt: Date.now() };
+    const revs = Array.isArray(hit.revisions) ? [...hit.revisions] : [];
+    if (clean !== hit.text) {
+      revs.push({ text: hit.text, ts: hit.updatedAt || hit.ts || Date.now() });
+      if (revs.length > 5) revs.shift();
+    }
+    const updated = { ...hit, text: clean, updatedAt: Date.now(), revisions: revs };
     await tx("memories", "readwrite", (s) => s.put(updated));
     return updated;
   },
@@ -199,8 +211,8 @@ const Store = {
   async listMessages() {
     return tx("messages", "readonly", (s) => s.getAll());
   },
-  async addMessage(role, content, meta = "", sources = [], activity = [], model = "") {
-    return tx("messages", "readwrite", (s) => s.add({ role, content, meta, sources, activity, model, ts: Date.now() }));
+  async addMessage(role, content, meta = "", sources = [], activity = [], model = "", trace = null) {
+    return tx("messages", "readwrite", (s) => s.add({ role, content, meta, sources, activity, model, trace, ts: Date.now() }));
   },
   async clearMessages() {
     return tx("messages", "readwrite", (s) => s.clear());
@@ -242,9 +254,17 @@ const Store = {
     await tx("messages", "readwrite", (s) => s.clear());
     await tx("reminders", "readwrite", (s) => s.clear());
   },
-  async exportAll(activeModel = "") {
+  async exportAll(extra = {}) {
+    const model = typeof extra === "string"
+      ? extra
+      : (extra.model || (await tx("meta", "readonly", (s) => s.get("model_id"))) || "");
+    const snap = typeof extra === "object" && extra ? extra : {};
     return {
-      model: activeModel || (await tx("meta", "readonly", (s) => s.get("model_id"))) || "",
+      schema_version: 2,
+      model,
+      thinking: Boolean(snap.thinking),
+      enabled_tools: Array.isArray(snap.enabledTools) ? snap.enabledTools : [],
+      config: CONFIG,
       persona: await this.getPersona(),
       memories: await this.listMemories(),
       messages: await this.listMessages(),

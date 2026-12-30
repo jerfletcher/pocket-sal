@@ -708,7 +708,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") setDrawerOpen(false);
 });
 $("exportBtn").onclick = async () => {
-  const data = await Store.exportAll(modelSelect.value);
+  const data = await Store.exportAll({
+    model: modelSelect.value,
+    thinking: Boolean(MODEL_MAP[modelSelect.value]?.thinking) && localStorage.getItem("pocket_thinking") === "1",
+    enabledTools: TOOLS.filter((t) => isToolEnabled(t.id)).map((t) => t.id),
+  });
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -811,6 +815,7 @@ $("composer").onsubmit = async (e) => {
   resetActivityLog();
   let metaNotes = [];
   let searchSources = [];
+  const toolTraces = [];
   if (relevant.length) {
     metaNotes.push(`${relevant.length} mem`);
     setActivity(`Remembered ${relevant.length} thing${relevant.length > 1 ? "s" : ""}`);
@@ -871,7 +876,17 @@ $("composer").onsubmit = async (e) => {
           : labels[0] === "the math" ? "Doing the math…" : `Checking ${labels[0]}…`
       );
       const settled = await Promise.allSettled(
-        activeCalls.map((c) => TOOL_MAP[c.id].run(c.arg, routed.source))
+        activeCalls.map(async (c) => {
+          const t0 = performance.now();
+          try {
+            const val = await TOOL_MAP[c.id].run(c.arg, routed.source);
+            toolTraces.push({ id: c.id, arg: String(c.arg ?? "").slice(0, 80), ok: Boolean(val), ms: Math.round(performance.now() - t0), hits: val?.sources?.length || 0 });
+            return val;
+          } catch (err) {
+            toolTraces.push({ id: c.id, arg: String(c.arg ?? "").slice(0, 80), ok: false, ms: Math.round(performance.now() - t0), err: String(err?.message || err) });
+            throw err;
+          }
+        })
       );
       const ctxBlocks = [];
       for (let i = 0; i < settled.length; i++) {
@@ -1020,17 +1035,25 @@ $("composer").onsubmit = async (e) => {
     }
     const cleaned = cleanDisplay(reply);
     const nowMs = performance.now();
-    const totalSec = Math.max(0.1, (nowMs - genStart) / 1000);
-    const decodeSec = firstTokenAt ? Math.max(0.1, (nowMs - firstTokenAt) / 1000) : totalSec;
+    const totalMs = Math.round(nowMs - genStart);
+    const ttftMs = firstTokenAt ? Math.round(firstTokenAt - genStart) : totalMs;
+    const decodeMs = firstTokenAt ? Math.max(100, Math.round(nowMs - firstTokenAt)) : Math.max(100, totalMs);
+    const totalSec = Math.max(0.1, totalMs / 1000);
     const estTokens = Math.max(1, Math.round((reply || "").trim().split(/\s+/).length * 1.3));
-    const tps = Math.round(estTokens / decodeSec);
+    const tps = Math.round(estTokens / (decodeMs / 1000));
+    const promptChars = messages.reduce((sum, m) => sum + (m.content || "").length, 0);
+    const trace = {
+      timing: { ttftMs, decodeMs, totalMs, tps, estTokens },
+      tools: toolTraces,
+      prompt_chars: promptChars,
+    };
     metaNotes.push(`${totalSec.toFixed(1)}s · ${tps} tok/s`);
 
     const metaStr = metaNotes.join(" · ");
     const outBubble = ensureBubble();
     outBubble.textContent = cleaned || reply;
     renderMetaTag(outBubble, metaStr, searchSources);
-    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources, [...activityLines], modelSelect.value);
+    const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, searchSources, [...activityLines], modelSelect.value, trace);
     if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
   } catch (err) {
