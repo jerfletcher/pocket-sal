@@ -520,6 +520,61 @@
       }));
     }
 
+    async function weatherLookup(city) {
+      const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(city)}`);
+      const geo = await geoRes.json();
+      const hit = geo?.results?.[0];
+      if (!hit) return null;
+      const wRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude}&longitude=${hit.longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`);
+      const w = await wRes.json();
+      const cur = w?.current || {};
+      const temp = Math.round(cur.temperature_2m);
+      const cond = WMO[cur.weather_code] || "mild";
+      const hi = Math.round(w?.daily?.temperature_2m_max?.[0]);
+      const lo = Math.round(w?.daily?.temperature_2m_min?.[0]);
+      const rain = w?.daily?.precipitation_probability_max?.[0];
+      const place = [hit.name, hit.admin1, hit.country_code].filter(Boolean).join(", ");
+      const summary = `${place}: ${temp}°F, ${cond} (high ${hi}°F / low ${lo}°F, wind ${Math.round(cur.wind_speed_10m || 0)} mph${rain != null ? `, rain ${rain}%` : ""})`;
+      return {
+        title: `${hit.name} ${temp}°F`,
+        snippet: summary,
+        url: `https://open-meteo.com/`,
+      };
+    }
+
+    async function hnSearch(query, limit = 3) {
+      const url = query
+        ? `https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=${limit}&query=${encodeURIComponent(query)}`
+        : `https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=${limit}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HN HTTP ${res.status}`);
+      const data = await res.json();
+      return (data?.hits || []).slice(0, limit).map((h) => ({
+        title: h.title || "HN story",
+        snippet: `${h.title || ""} (${h.points ?? 0} pts, ${h.num_comments ?? 0} comments)`,
+        url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
+      }));
+    }
+
+    async function tvSearch(query, limit = 3) {
+      const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error(`TVMaze HTTP ${res.status}`);
+      const data = await res.json();
+      return (data || []).slice(0, limit).map((item) => {
+        const s = item.show || {};
+        const desc = (s.summary || "").replace(/<[^>]+>/g, "").slice(0, 180);
+        const year = (s.premiered || "").slice(0, 4);
+        const rating = s.rating?.average ? `${s.rating.average}/10` : "";
+        const genres = (s.genres || []).join(", ");
+        const meta = [year, s.status, rating, genres].filter(Boolean).join(" · ");
+        return {
+          title: s.name || "Show",
+          snippet: `${s.name}${meta ? ` (${meta})` : ""}: ${desc}`,
+          url: s.url || `https://www.tvmaze.com/`,
+        };
+      });
+    }
+
     // -----------------------------------------------------------------------
     // 3b. Subtle ambient context: local time, elapsed gap, optional Open-Meteo weather
     // -----------------------------------------------------------------------
@@ -609,10 +664,38 @@
       return m ? m[0].replace(/^remember(?: that)?\s+/i, "").trim() : "";
     }
 
+    function extractWeatherCity(userText) {
+      const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now)/i);
+      if (m) return m[1].trim();
+      if (/\b(weather|forecast|how hot|how cold|raining)\b/i.test(userText)) return "__DEFAULT__";
+      return "";
+    }
+
+    function extractHNQuery(userText) {
+      if (!/\b(hacker\s*news|hn\b|tech\s+news|ai\s+news|trending\s+in\s+tech|what'?s\s+trending)\b/i.test(userText)) return null;
+      const m = userText.match(/\b(?:about|on|for)\s+([A-Za-z0-9\s.-]{2,40}?)(?:[?.!,]|$)/i);
+      return m ? m[1].trim() : "";
+    }
+
+    function extractTVQuery(userText) {
+      const m = userText.match(/\b(?:tv\s+show|show|series|watching|watch|episode|tvmaze|recommend.*show)\s+(?:called\s+|about\s+|on\s+)?["']?([A-Za-z0-9\s:'&-]{2,45}?)["']?(?:[?.!,]|$|\s+good|\s+worth|\s+about)/i);
+      if (m) {
+        const q = m[1].replace(/^(a|an|the|any|some|that|this)\s+/i, "").trim();
+        if (q.length >= 2 && !/^(to|it|me|you|now|later|yet|ever)$/i.test(q)) return q;
+      }
+      return "";
+    }
+
     window.PocketRouter = {
       async route(userText, allMsgs) {
+        const weatherCity = extractWeatherCity(userText);
+        const hnQuery = extractHNQuery(userText);
+        const tvQuery = extractTVQuery(userText);
         const result = {
-          searchQuery: extractLookupQuery(userText, allMsgs),
+          weatherCity,
+          hnQuery, // null = not triggered; "" = front page; string = search query
+          tvQuery,
+          searchQuery: !weatherCity && hnQuery === null && !tvQuery ? extractLookupQuery(userText, allMsgs) : "",
           fact: extractDurableFact(userText),
           reminder: extractReminder(userText),
           source: "local",
@@ -663,7 +746,7 @@
             role: "system",
             content:
               "You are quietly journaling a few durable memories from this conversation. " +
-              "Output ONLY 0 to 3 short bullet lines (each under 12 words) of lasting facts, names, preferences, or inside jokes worth remembering. " +
+              "Output ONLY 0 to 3 short bullet lines (each under 12 words) of lasting facts, names, preferences, shows/topics they or you like, or inside jokes worth remembering. " +
               "If nothing durable happened, output NONE.",
           },
           { role: "user", content: transcript },
@@ -1055,6 +1138,53 @@
       }
 
       try {
+        if (routed.weatherCity) {
+          const city = routed.weatherCity === "__DEFAULT__" ? await Store.getCity() : routed.weatherCity;
+          if (city) {
+            bubble.textContent = `⛅ Checking weather in "${city}"…`;
+            try {
+              const w = await weatherLookup(city);
+              if (w) {
+                searchSources.push({ title: w.title, url: w.url });
+                metaNotes.push(`⛅ weather: ${city}`);
+                messages.push({ role: "user", content: `<weather-data>\n${w.snippet}\n</weather-data>\nMention this naturally in your reply.` });
+              }
+            } catch (we) {
+              metaNotes.push(`weather err: ${we.message}`);
+            }
+          }
+        }
+
+        if (routed.hnQuery !== null) {
+          bubble.textContent = routed.hnQuery ? `📰 Checking HN for "${routed.hnQuery}"…` : `📰 Checking Hacker News…`;
+          try {
+            const hits = await hnSearch(routed.hnQuery, 3);
+            if (hits.length) {
+              searchSources.push(...hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })));
+              metaNotes.push(`📰 hacker news${routed.hnQuery ? `: "${routed.hnQuery}"` : ""}`);
+              const ctx = hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n");
+              messages.push({ role: "user", content: `<hn-results>\n${ctx}\n</hn-results>\nTalk about these naturally and concisely.` });
+            }
+          } catch (he) {
+            metaNotes.push(`hn err: ${he.message}`);
+          }
+        }
+
+        if (routed.tvQuery) {
+          bubble.textContent = `📺 Looking up show "${routed.tvQuery}"…`;
+          try {
+            const hits = await tvSearch(routed.tvQuery, 3);
+            if (hits.length) {
+              searchSources.push(...hits.map((h) => ({ title: h.title, url: h.url })));
+              metaNotes.push(`📺 tvmaze: "${routed.tvQuery}"`);
+              const ctx = hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n");
+              messages.push({ role: "user", content: `<tv-results>\n${ctx}\n</tv-results>\nTalk about this show naturally like a friend (feel free to form an opinion!).` });
+            }
+          } catch (te) {
+            metaNotes.push(`tv err: ${te.message}`);
+          }
+        }
+
         if (searchToggle.checked && routed.searchQuery) {
           const preQ = routed.searchQuery;
           if (preQ) {
