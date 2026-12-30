@@ -261,6 +261,26 @@ async function startApp() {
   }
 }
 
+// Theme (auto-matches system, saved in localStorage)
+function applyTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  const btn = $("themeBtn");
+  if (btn) btn.textContent = t === "dark" ? "☀" : "☾";
+}
+const savedTheme = localStorage.getItem("pocket_theme");
+const initTheme = savedTheme || (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+applyTheme(initTheme);
+if ($("themeBtn")) {
+  $("themeBtn").onclick = () => {
+    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    localStorage.setItem("pocket_theme", next);
+    applyTheme(next);
+  };
+}
+
+// Fill default persona synchronously so the box is never blank even while storage opens
+if (personaInput && !personaInput.value) personaInput.value = DEFAULT_PERSONA;
+
 async function boot() {
   try {
     statusEl.textContent = "Opening storage…";
@@ -387,15 +407,24 @@ $("clearMemBtn").onclick = async () => {
   appendBubble("meta", "Memory cleared.");
 };
 $("resetAllBtn").onclick = async () => {
-  await Store.resetAll();
-  personaInput.value = await Store.getPersona();
-  $("cityInput").value = "";
-  resetWeatherCache();
-  await refreshMemories();
-  messagesEl.innerHTML = "";
-  $("sidebar").classList.remove("open");
-  if (window.PocketAdapter.ready) startApp();
-  else appendBubble("meta", "Reset to fresh.");
+  $("resetAllBtn").disabled = true;
+  $("resetAllBtn").textContent = "Clearing…";
+  try { await Store.resetAll(); } catch {}
+  try { indexedDB.deleteDatabase("pocket_sal_db"); } catch {}
+  try {
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.allSettled(keys.map((k) => caches.delete(k)));
+    }
+  } catch {}
+  try {
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.allSettled(regs.map((r) => r.unregister()));
+    }
+  } catch {}
+  localStorage.removeItem("pocket_theme");
+  location.replace(location.pathname + "?reset=" + Date.now());
 };
 $("drawerBtn").onclick = () => $("sidebar").classList.toggle("open");
 $("closeDrawerBtn").onclick = () => $("sidebar").classList.remove("open");
