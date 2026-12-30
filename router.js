@@ -167,8 +167,16 @@ const webllmAdapter = {
     if (!("gpu" in navigator)) {
       throw new Error("WebGPU is not available in this browser. Try Chrome/Edge desktop or recent Android Chrome.");
     }
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) {
+      throw new Error("No WebGPU adapter found in this browser.");
+    }
+    const hasF16 = Boolean(adapter.features?.has("shader-f16"));
+    const resolvedId = !hasF16 && modelId.includes("q4f16_1")
+      ? modelId.replace("q4f16_1", "q4f32_1")
+      : modelId;
     const { CreateMLCEngine } = await import("https://esm.run/@mlc-ai/web-llm");
-    this.engine = await CreateMLCEngine(modelId, {
+    this.engine = await CreateMLCEngine(resolvedId, {
       initProgressCallback: (p) => onProgress?.(p.text || `${Math.round((p.progress || 0) * 100)}%`),
     });
     this.ready = true;
