@@ -892,7 +892,8 @@ $("composer").onsubmit = async (e) => {
       : m.content,
   }));
 
-  const toolBlock = buildToolBlock(isToolEnabled);
+  const activeModelName = MODEL_MAP[modelSelect.value]?.name || modelSelect.value;
+  const toolBlock = buildToolBlock(isToolEnabled, activeModelName);
   const nowBlock = await buildNowBlock(prevMsg?.ts);
   const memBlock = relevant.length
     ? "\n\nRemembered facts:\n" + relevant.map((m) => `- ${m.text}`).join("\n")
