@@ -300,8 +300,12 @@
       </section>
 
       <section>
-        <h2>Optional Local Reflex Router</h2>
-        <input id="reflexUrlInput" type="text" placeholder="LAN URL (blank = local router)" style="width:100%;" />
+        <h2>Decision Engine (Local Router)</h2>
+        <label class="toggle" style="margin-bottom:8px;">
+          <input id="routerToggle" type="checkbox" checked /> Local neural router (~23 MB WASM)
+        </label>
+        <span id="routerStatus" class="badge" style="margin-bottom:8px;">Router: warming up…</span>
+        <input id="reflexUrlInput" type="text" placeholder="Optional LAN clef-flash URL" style="width:100%;" />
         <div class="row" style="margin-top:6px;">
           <button id="saveReflexBtn" style="flex:1;">Save Router</button>
           <button id="reflectNowBtn" style="flex:1;">Reflect Now</button>
@@ -686,6 +690,102 @@
       return "";
     }
 
+    // -----------------------------------------------------------------------
+    // 3c. Pocket Router (System 1 decision engine mirroring sal reflex)
+    //     Layer 1: instant deterministic heuristics (reminders, facts, explicit lookups)
+    //     Layer 2: optional LAN clef-flash URL (if set)
+    //     Layer 3: local ~23 MB Transformers.js neural router (all-MiniLM-L6-v2 WASM)
+    // -----------------------------------------------------------------------
+    const INTENT_PROTOTYPES = {
+      weather: [
+        "what is the weather forecast today",
+        "should I bring an umbrella or jacket outside",
+        "is it going to rain or snow later",
+        "how hot or cold is it outside right now",
+      ],
+      hacker_news: [
+        "anything interesting or wild happening in tech news today",
+        "what is trending on hacker news right now",
+        "latest AI software startup news stories",
+        "what are developers talking about today",
+      ],
+      tv_show: [
+        "have you seen a good TV show or series lately",
+        "I am binge watching a great drama or sci-fi show",
+        "tell me about a television series and its episodes",
+        "recommend a TV show worth watching",
+      ],
+      wiki_search: [
+        "who is that famous historical person or scientist",
+        "explain this real world topic fact or event",
+        "when did this happen and what are the details",
+        "look up factual background information about something",
+      ],
+      chat: [
+        "hey how are you feeling today",
+        "I am bored just wanted to talk",
+        "haha that is funny tell me more",
+        "good morning just waking up",
+      ],
+    };
+
+    const neuralRouter = {
+      pipe: null,
+      protoVecs: null,
+      loading: false,
+      ready: false,
+      async load() {
+        if (this.ready || this.loading) return;
+        const enabled = (await tx("meta", "readonly", (s) => s.get("neural_router"))) !== false;
+        if (!enabled) {
+          $("routerStatus").textContent = "Router: heuristics only";
+          return;
+        }
+        this.loading = true;
+        $("routerStatus").textContent = "Router: loading (~23 MB)…";
+        try {
+          const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0");
+          this.pipe = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2", {
+            dtype: "q8",
+            device: "wasm",
+          });
+          this.protoVecs = {};
+          for (const [intent, examples] of Object.entries(INTENT_PROTOTYPES)) {
+            const vecs = [];
+            for (const ex of examples) {
+              const out = await this.pipe(ex, { pooling: "mean", normalize: true });
+              vecs.push(Array.from(out.data));
+            }
+            this.protoVecs[intent] = vecs;
+          }
+          this.ready = true;
+          $("routerStatus").textContent = "Router: neural ready (MiniLM WASM)";
+          $("routerStatus").className = "badge ok";
+        } catch (err) {
+          $("routerStatus").textContent = "Router: heuristics fallback";
+        } finally {
+          this.loading = false;
+        }
+      },
+      async classify(text) {
+        if (!this.ready || !this.pipe) return null;
+        const out = await this.pipe(text, { pooling: "mean", normalize: true });
+        const q = Array.from(out.data);
+        let best = { intent: "chat", score: -1 };
+        for (const [intent, vecs] of Object.entries(this.protoVecs)) {
+          let maxSim = -1;
+          for (const v of vecs) {
+            let dot = 0;
+            for (let i = 0; i < q.length; i++) dot += q[i] * v[i];
+            if (dot > maxSim) maxSim = dot;
+          }
+          if (maxSim > best.score) best = { intent, score: maxSim };
+        }
+        return best;
+      },
+    };
+    window.PocketNeuralRouter = neuralRouter;
+
     window.PocketRouter = {
       async route(userText, allMsgs) {
         const weatherCity = extractWeatherCity(userText);
@@ -716,7 +816,26 @@
               result.source = "reflex";
             }
           } catch {
-            // Silent fallback to local heuristic router when offline/unreachable
+            // Silent fallback when offline/unreachable
+          }
+        }
+        // Layer 3: neural decision model fills in fuzzy natural intents when regex didn't fire
+        const anyTool = result.weatherCity || result.hnQuery !== null || result.tvQuery || result.searchQuery || result.reminder;
+        if (!anyTool && neuralRouter.ready) {
+          const decision = await neuralRouter.classify(userText);
+          if (decision && decision.score >= 0.42 && decision.intent !== "chat") {
+            result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
+            if (decision.intent === "weather") {
+              result.weatherCity = "__DEFAULT__";
+            } else if (decision.intent === "hacker_news") {
+              result.hnQuery = "";
+            } else if (decision.intent === "tv_show") {
+              const q = userText.replace(/[^\w\s:'-]/g, " ").trim().slice(0, 48);
+              if (q) result.tvQuery = q;
+            } else if (decision.intent === "wiki_search") {
+              const q = userText.replace(/[^\w\s-]/g, " ").trim().slice(0, 60);
+              if (q) result.searchQuery = q;
+            }
           }
         }
         return result;
@@ -985,6 +1104,8 @@
       personaInput.value = await Store.getPersona();
       $("cityInput").value = await Store.getCity();
       $("reflexUrlInput").value = await Store.getReflexUrl();
+      const routerPref = await tx("meta", "readonly", (s) => s.get("neural_router"));
+      $("routerToggle").checked = routerPref !== false;
       await refreshMemories();
       await refreshReminders();
       if ("Notification" in window && Notification.permission === "granted") {
@@ -993,6 +1114,7 @@
       }
       const history = await Store.listMessages();
       for (const m of history) appendBubble(m.role, m.content, m.meta || "", m.sources || []);
+      neuralRouter.load();
       await checkDueReminders();
       startApp();
     }
@@ -1022,6 +1144,15 @@
         appendBubble("meta", "Notifications enabled.");
       } else {
         appendBubble("meta", "Notifications blocked in browser settings.");
+      }
+    };
+    $("routerToggle").onchange = async (e) => {
+      await tx("meta", "readwrite", (s) => s.put(e.target.checked, "neural_router"));
+      if (e.target.checked) neuralRouter.load();
+      else {
+        neuralRouter.ready = false;
+        $("routerStatus").textContent = "Router: heuristics only";
+        $("routerStatus").className = "badge";
       }
     };
     $("saveReflexBtn").onclick = async () => {
@@ -1131,6 +1262,9 @@
           role: "user",
           content: `<reminder-saved>Saved local reminder for ${routed.reminder.label} from now: "${routed.reminder.text}". Acknowledge casually in character.</reminder-saved>`,
         });
+      }
+      if (routed.source?.startsWith("neural:")) {
+        metaNotes.push(`🧠 ${routed.source}`);
       }
       if (routed.fact) {
         await Store.addMemory(routed.fact);
