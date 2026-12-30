@@ -470,25 +470,34 @@ async function startApp() {
     const existing = await Store.listMessages();
     if (!existing.length) {
       const persona = await Store.getPersona();
+      const capList = TOOLS.filter((t) => isToolEnabled(t.id)).map((t) => (t.title || t.label).toLowerCase()).join(", ");
       setActivity("Writing greeting…");
       let wakeBubble = null;
-      const opening = await window.PocketAdapter.generate(
-        [
-          { role: "system", content: persona },
-          { role: "user", content: "(Say a warm, casual, 1-sentence hello like a friend checking in. Plain text only, no quotes, no tags.)" },
-        ],
-        {
-          onToken: (_, full) => {
-            const txt = cleanDisplay(full);
-            if (txt) {
-              if (!wakeBubble) wakeBubble = appendBubble("assistant", "");
-              wakeBubble.textContent = txt;
-              messagesEl.scrollTop = messagesEl.scrollHeight;
-            }
-          },
-        }
+      const opening = await withGenLock(() =>
+        window.PocketAdapter.generate(
+          [
+            { role: "system", content: persona },
+            {
+              role: "user",
+              content:
+                `(Say a warm, casual 2-sentence hello introducing yourself as running locally on their device. ` +
+                `Briefly mention you can remember things they tell you, set reminders, and help with ${capList || "everyday questions"}. ` +
+                `Plain text only, no bullet lists, no quotes, no tags.)`,
+            },
+          ],
+          {
+            onToken: (_, full) => {
+              const txt = cleanDisplay(full);
+              if (txt) {
+                if (!wakeBubble) wakeBubble = appendBubble("assistant", "");
+                wakeBubble.textContent = txt;
+                messagesEl.scrollTop = messagesEl.scrollHeight;
+              }
+            },
+          }
+        )
       );
-      const finalOpen = cleanDisplay(opening) || "Hey, I'm finally up. What kind of day are we having?";
+      const finalOpen = cleanDisplay(opening) || "Hey, I'm running right here on your device. I can check weather, news, Wikipedia, TV shows, math, links, reminders, device status, and remember things you tell me.";
       if (!wakeBubble) wakeBubble = appendBubble("assistant", finalOpen);
       else wakeBubble.textContent = finalOpen;
       await Store.addMessage("assistant", finalOpen, "");
