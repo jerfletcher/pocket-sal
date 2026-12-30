@@ -180,6 +180,101 @@ function extractDurableFact(userText) {
   return m ? m[0].replace(/^remember(?: that)?\s+/i, "").trim() : "";
 }
 
+// Safe pure-JS arithmetic parser (no eval / no Function — zero arbitrary JS execution)
+function safeCalc(expr) {
+  const src = String(expr || "")
+    .replace(/\$/g, "")
+    .replace(/(\d+(?:\.\d+)?)\s*%\s*(?:of|tip\s+on)\s*(\d+(?:\.\d+)?)/gi, "(($1/100)*$2)")
+    .replace(/(\d+(?:\.\d+)?)\s*%/g, "($1/100)")
+    .replace(/×/g, "*").replace(/÷/g, "/").replace(/\^/g, "**")
+    .replace(/\bpi\b/gi, String(Math.PI)).replace(/\be\b/g, String(Math.E));
+  const tokens = src.match(/\d+(?:\.\d+)?|[a-zA-Z_]+|\*\*|[()+\-*/.,]/g);
+  if (!tokens || !tokens.length) return null;
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+  const FNS = {
+    sqrt: Math.sqrt, abs: Math.abs, round: Math.round, floor: Math.floor, ceil: Math.ceil,
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, log: Math.log10, ln: Math.log,
+    min: Math.min, max: Math.max, pow: Math.pow,
+  };
+  function parseExpr() {
+    let left = parseTerm();
+    while (peek() === "+" || peek() === "-") {
+      const op = next();
+      const right = parseTerm();
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parsePow();
+    while (peek() === "*" || peek() === "/") {
+      const op = next();
+      const right = parsePow();
+      left = op === "*" ? left * right : left / right;
+    }
+    return left;
+  }
+  function parsePow() {
+    let base = parseUnary();
+    if (peek() === "**") {
+      next();
+      return Math.pow(base, parsePow());
+    }
+    return base;
+  }
+  function parseUnary() {
+    if (peek() === "-") { next(); return -parseUnary(); }
+    if (peek() === "+") { next(); return parseUnary(); }
+    return parsePrimary();
+  }
+  function parsePrimary() {
+    const t = peek();
+    if (!t) throw new Error("Unexpected end");
+    if (t === "(") {
+      next();
+      const v = parseExpr();
+      if (next() !== ")") throw new Error("Missing )");
+      return v;
+    }
+    if (/^\d/.test(t)) return parseFloat(next());
+    const fn = FNS[t.toLowerCase()];
+    if (fn) {
+      next();
+      if (next() !== "(") throw new Error("Expected (");
+      const args = [parseExpr()];
+      while (peek() === ",") { next(); args.push(parseExpr()); }
+      if (next() !== ")") throw new Error("Missing )");
+      return fn(...args);
+    }
+    throw new Error(`Unsupported token: ${t}`);
+  }
+  const val = parseExpr();
+  if (pos !== tokens.length || !Number.isFinite(val)) return null;
+  return Number.isInteger(val) ? String(val) : Number(val.toPrecision(10)).toString();
+}
+
+function extractMathExpr(userText) {
+  const tip = userText.match(/(\d+(?:\.\d+)?)\s*%\s*(?:tip\s+)?(?:on|of)\s*\$?\s*(\d+(?:\.\d+)?)/i);
+  if (tip) return `${tip[1]}% of ${tip[2]}`;
+  const cleaned = userText
+    .replace(/^(what(?:'s| is)?|calculate|compute|solve|eval(?:uate)?|math:?)\s+/i, "")
+    .replace(/[?=]/g, " ")
+    .replace(/\bplus\b/gi, "+").replace(/\bminus\b/gi, "-")
+    .replace(/\btimes\b|\bmultiplied by\b/gi, "*").replace(/\bdivided by\b/gi, "/")
+    .trim();
+  if (/\d/.test(cleaned) && /[+\-*/^%]|sqrt|sin|cos|tan|log|ln|pow|abs|round/i.test(cleaned)) {
+    const m = cleaned.match(/[\d$.,+\-*/^%() \t]+|(?:sqrt|abs|round|floor|ceil|sin|cos|tan|log|ln|min|max|pow)\([^)]+\)/gi);
+    const expr = cleaned.replace(/\b[a-z]{3,}\b(?!\s*\()/gi, (w) => (w.toLowerCase() === "pi" ? w : "")).trim();
+    if (/\d/.test(expr) && /[+\-*/^%]|sqrt|sin|cos|tan|log|ln|pow|abs|round/i.test(expr)) {
+      return expr.replace(/\s+/g, " ");
+    }
+    if (m) return m.join("").trim();
+  }
+  return "";
+}
+
 function extractWeatherCity(userText) {
   const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+and\b|\s+or\b|\s+also\b)/i);
   if (m) return m[1].trim();
@@ -219,6 +314,28 @@ function extractTVQuery(userText) {
 //     PocketRouter, MiniLM prototypes, and Promise.allSettled all read it.
 // -----------------------------------------------------------------------
 const TOOLS = [
+  {
+    id: "math",
+    label: "math",
+    prototypes: [
+      "calculate this math equation or percentage",
+      "how much is a tip on a bill",
+      "solve an arithmetic expression with numbers",
+      "what is the square root or power of a number",
+    ],
+    match: (t) => extractMathExpr(t) || null,
+    neuralQuery: () => null,
+    async run(expr) {
+      let val = null;
+      try { val = safeCalc(expr); } catch { return null; }
+      if (val === null) return null;
+      return {
+        meta: `Calc · ${expr} = ${val}`,
+        sources: [],
+        ctx: `<calc-result expression="${expr}">${val}</calc-result>`,
+      };
+    },
+  },
   {
     id: "weather",
     label: "sky",
@@ -322,7 +439,7 @@ const TOOLS = [
       "look up factual background information about something",
     ],
     match: (t, msgs) =>
-      /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(t)
+      !extractMathExpr(t) && /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(t)
         ? extractLookupQuery(t, msgs) || null
         : null,
     neuralQuery: (t) => {
