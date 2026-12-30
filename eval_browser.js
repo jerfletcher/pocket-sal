@@ -1,7 +1,7 @@
 // In-browser A/B benchmark: RAW 1B WebLLM vs Pocket SAL (MiniLM + live tools + 2-step calc)
 // Zero backend — runs natively on the user's loaded WebGPU model.
-import { TOOL_MAP, safeCalc, wikiSearch } from "./tools.js?v=4";
-import { DEFAULT_PERSONA } from "./store.js?v=4";
+import { TOOL_MAP, safeCalc, wikiSearch } from "./tools.js";
+import { DEFAULT_PERSONA } from "./store.js";
 
 export const BENCH = [
   // TriviaQA factual recall
