@@ -227,8 +227,6 @@
     .row { display: flex; gap: 6px; }
     .row input { flex: 1; min-width: 0; }
     label.toggle { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-    #drawerBtn { display: none; }
-    @media (max-width: 860px) { #drawerBtn { display: inline-block; } }
   </style>
 </head>
 <body>
@@ -392,7 +390,8 @@
         const t = db.transaction(store, mode);
         const s = t.objectStore(store);
         const out = fn(s);
-        t.oncomplete = () => resolve(out && "result" in out ? out.result : out);
+        t.oncomplete = () => resolve(out && typeof out === "object" && "result" in out ? out.result : out);
+        t.onabort = () => reject(t.error || new Error("IndexedDB transaction aborted"));
         t.onerror = () => reject(t.error);
       });
     }
@@ -435,6 +434,9 @@
       async addMemory(text) {
         const clean = text.trim();
         if (!clean) return;
+        const existing = await this.listMemories();
+        const lower = clean.toLowerCase();
+        if (existing.some((m) => (m.text || "").toLowerCase() === lower)) return;
         return tx("memories", "readwrite", (s) => s.add({ text: clean, ts: Date.now() }));
       },
       async deleteMemory(id) {
@@ -478,6 +480,7 @@
         await tx("meta", "readwrite", (s) => s.clear());
         await tx("memories", "readwrite", (s) => s.clear());
         await tx("messages", "readwrite", (s) => s.clear());
+        await tx("reminders", "readwrite", (s) => s.clear());
       },
       async exportAll() {
         return {
@@ -526,26 +529,32 @@
     // -----------------------------------------------------------------------
     // 3. Keyless Wikipedia Search (CORS *, works from static GH Pages)
     // -----------------------------------------------------------------------
+    async function fetchJson(url, ms = 5000) {
+      const res = await fetch(url, { signal: AbortSignal.timeout(ms) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    const sanitizeCtx = (s) => String(s || "").replace(/\[\[(REMEMBER|SEARCH):/gi, "[$1:").replace(/<\/?[a-z]+-[a-z-]+>/gi, "");
+
     async function wikiSearch(query, limit = 3) {
       const url =
         "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*" +
         `&srlimit=${limit}&srsearch=${encodeURIComponent(query)}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await fetchJson(url);
       const hits = data?.query?.search || [];
       return hits.map((h) => ({
         title: h.title,
-        snippet: h.snippet.replace(/<[^>]+>/g, ""),
+        snippet: sanitizeCtx(h.snippet.replace(/<[^>]+>/g, "")),
         url: `https://en.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, "_"))}`,
       }));
     }
 
     async function weatherByCoords(lat, lon, label = "Here") {
-      const wRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`);
-      const w = await wRes.json();
+      const w = await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto`);
       const cur = w?.current || {};
       const temp = Math.round(cur.temperature_2m);
+      if (!Number.isFinite(temp)) return null;
       const cond = WMO[cur.weather_code] || "mild";
       const hi = Math.round(w?.daily?.temperature_2m_max?.[0]);
       const lo = Math.round(w?.daily?.temperature_2m_min?.[0]);
@@ -553,7 +562,7 @@
       const summary = `${label}: ${temp}°F, ${cond} (high ${hi}°F / low ${lo}°F, wind ${Math.round(cur.wind_speed_10m || 0)} mph${rain != null ? `, rain ${rain}%` : ""})`;
       return {
         title: `${label} ${temp}°F`,
-        snippet: summary,
+        snippet: sanitizeCtx(summary),
         url: `https://open-meteo.com/`,
       };
     }
@@ -564,45 +573,38 @@
         if (!c) return null;
         return weatherByCoords(c.lat, c.lon, "Nearby");
       }
-      const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(city)}`);
-      const geo = await geoRes.json();
+      const geo = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(city)}`);
       const hit = geo?.results?.[0];
       if (!hit) return null;
       const place = [hit.name, hit.admin1, hit.country_code].filter(Boolean).join(", ");
       const w = await weatherByCoords(hit.latitude, hit.longitude, hit.name);
-      return { ...w, snippet: w.snippet.replace(`${hit.name}:`, `${place}:`) };
+      return w ? { ...w, snippet: w.snippet.replace(`${hit.name}:`, `${place}:`) } : null;
     }
 
     async function hnSearch(query, limit = 3) {
       const url = query
         ? `https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=${limit}&query=${encodeURIComponent(query)}`
         : `https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=${limit}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HN HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await fetchJson(url);
       return (data?.hits || []).slice(0, limit).map((h) => ({
         title: h.title || "HN story",
-        snippet: `${h.title || ""} (${h.points ?? 0} pts, ${h.num_comments ?? 0} comments)`,
+        snippet: sanitizeCtx(`${h.title || ""} (${h.points ?? 0} pts, ${h.num_comments ?? 0} comments)`),
         url: h.url || `https://news.ycombinator.com/item?id=${h.objectID}`,
       }));
     }
 
     async function worldNewsSearch(limit = 4) {
       const feed = "https://feeds.bbci.co.uk/news/world/rss.xml";
-      const res = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed)}`);
-      if (!res.ok) throw new Error(`News HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await fetchJson(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feed)}`);
       return (data?.items || []).slice(0, limit).map((item) => ({
         title: item.title || "Headline",
-        snippet: `${item.title || ""} — ${(item.description || "").replace(/<[^>]+>/g, "").slice(0, 140)}`,
+        snippet: sanitizeCtx(`${item.title || ""} — ${(item.description || "").replace(/<[^>]+>/g, "").slice(0, 140)}`),
         url: item.link || "https://www.bbc.com/news/world",
       }));
     }
 
     async function tvSearch(query, limit = 3) {
-      const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
-      if (!res.ok) throw new Error(`TVMaze HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await fetchJson(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`);
       return (data || []).slice(0, limit).map((item) => {
         const s = item.show || {};
         const desc = (s.summary || "").replace(/<[^>]+>/g, "").slice(0, 180);
@@ -612,7 +614,7 @@
         const meta = [year, s.status, rating, genres].filter(Boolean).join(" · ");
         return {
           title: s.name || "Show",
-          snippet: `${s.name}${meta ? ` (${meta})` : ""}: ${desc}`,
+          snippet: sanitizeCtx(`${s.name}${meta ? ` (${meta})` : ""}: ${desc}`),
           url: s.url || `https://www.tvmaze.com/`,
         };
       });
@@ -735,49 +737,141 @@
     }
 
     // -----------------------------------------------------------------------
-    // 3c. Pocket Router (System 1 decision engine mirroring sal reflex)
-    //     Layer 1: instant deterministic heuristics (reminders, facts, explicit lookups)
-    //     Layer 2: optional LAN clef-flash URL (if set)
-    //     Layer 3: local ~23 MB Transformers.js neural router (all-MiniLM-L6-v2 WASM)
+    // 3c. Declarative TOOLS registry + PocketRouter (System 1 decision engine)
+    //     Add a new source by appending ONE object to TOOLS.
+    //     PocketRouter, MiniLM prototypes, and Promise.allSettled all read it.
     // -----------------------------------------------------------------------
-    const INTENT_PROTOTYPES = {
-      weather: [
-        "what is the weather forecast today",
-        "should I bring an umbrella or jacket outside",
-        "is it going to rain or snow later",
-        "how hot or cold is it outside right now",
-      ],
-      hacker_news: [
-        "anything interesting or wild happening in tech news today",
-        "what is trending on hacker news right now",
-        "latest AI software startup news stories",
-        "what are developers talking about today",
-      ],
-      tv_show: [
-        "have you seen a good TV show or series lately",
-        "I am binge watching a great drama or sci-fi show",
-        "tell me about a television series and its episodes",
-        "recommend a TV show worth watching",
-      ],
-      wiki_search: [
-        "who is that famous historical person or scientist",
-        "explain this real world topic fact or event",
-        "when did this happen and what are the details",
-        "look up factual background information about something",
-      ],
-      world_news: [
-        "what is going on in the world news today",
-        "give me the latest headlines and breaking news",
-        "anything crazy happening globally right now",
-        "catch me up on current events",
-      ],
-      chat: [
-        "hey how are you feeling today",
-        "I am bored just wanted to talk",
-        "haha that is funny tell me more",
-        "good morning just waking up",
-      ],
-    };
+    const TOOLS = [
+      {
+        id: "weather",
+        label: "sky",
+        prototypes: [
+          "what is the weather forecast today",
+          "should I bring an umbrella or jacket outside",
+          "is it going to rain or snow later",
+          "how hot or cold is it outside right now",
+        ],
+        match: (t) => extractWeatherCity(t) || null,
+        neuralQuery: () => "__DEFAULT__",
+        async run(city) {
+          const coords = await Store.getCoords();
+          const target = city === "__DEFAULT__"
+            ? (coords && typeof coords.lat === "number" ? "__GPS__" : await Store.getCity())
+            : city;
+          if (!target) return null;
+          const w = await weatherLookup(target);
+          if (!w) return null;
+          return {
+            meta: target === "__GPS__" ? "Weather · Nearby" : `Weather · ${target}`,
+            sources: [{ title: w.title, url: w.url }],
+            ctx: `<weather-data>\n${w.snippet}\n</weather-data>`,
+          };
+        },
+      },
+      {
+        id: "hacker_news",
+        label: "tech news",
+        prototypes: [
+          "anything interesting or wild happening in tech news today",
+          "what is trending on hacker news right now",
+          "latest AI software startup news stories",
+          "what are developers talking about today",
+        ],
+        match: (t) => extractHNQuery(t),
+        neuralQuery: () => "",
+        async run(q) {
+          const hits = await hnSearch(q, 3);
+          if (!hits.length) return null;
+          return {
+            meta: `HN${q ? ` · "${q}"` : ""}`,
+            sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
+            ctx: `<hn-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</hn-results>`,
+          };
+        },
+      },
+      {
+        id: "world_news",
+        label: "headlines",
+        prototypes: [
+          "what is going on in the world news today",
+          "give me the latest headlines and breaking news",
+          "anything crazy happening globally right now",
+          "catch me up on current events",
+        ],
+        match: (t) => (extractWorldNews(t) ? true : null),
+        neuralQuery: () => true,
+        async run() {
+          const hits = await worldNewsSearch(4);
+          if (!hits.length) return null;
+          return {
+            meta: "BBC World",
+            sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
+            ctx: `<world-news>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</world-news>`,
+          };
+        },
+      },
+      {
+        id: "tv_show",
+        label: "show",
+        prototypes: [
+          "have you seen a good TV show or series lately",
+          "I am binge watching a great drama or sci-fi show",
+          "tell me about a television series and its episodes",
+          "recommend a TV show worth watching",
+        ],
+        match: (t) => extractTVQuery(t) || null,
+        neuralQuery: (t) => {
+          const kw = tokenize(t).filter((w) => !/^(been|bingeing|watching|great|good|show|shows|series|lately|seen|watch|recommend|drama)$/.test(w));
+          return kw.length ? kw.slice(0, 3).join(" ") : "Severance";
+        },
+        async run(q) {
+          const hits = await tvSearch(q, 3);
+          if (!hits.length) return null;
+          return {
+            meta: `TVMaze · "${q}"`,
+            sources: hits.map((h) => ({ title: h.title, url: h.url })),
+            ctx: `<tv-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</tv-results>`,
+          };
+        },
+      },
+      {
+        id: "wiki_search",
+        label: "wiki",
+        requiresSearchToggle: true,
+        prototypes: [
+          "who is that famous historical person or scientist",
+          "explain this real world topic fact or event",
+          "when did this happen and what are the details",
+          "look up factual background information about something",
+        ],
+        match: (t, msgs) =>
+          /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(t)
+            ? extractLookupQuery(t, msgs) || null
+            : null,
+        neuralQuery: (t) => {
+          const kw = tokenize(t);
+          return kw.length ? kw.slice(0, 4).join(" ") : null;
+        },
+        async run(q, source) {
+          const hits = await wikiSearch(q, 3);
+          if (!hits.length) return null;
+          return {
+            meta: `${source === "reflex" ? "Reflex · " : ""}Wikipedia · "${q}"`,
+            sources: hits.map((h) => ({ title: h.title, url: h.url })),
+            ctx: `<search-results query="${q}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`,
+          };
+        },
+      },
+    ];
+    const TOOL_MAP = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
+    window.PocketTools = TOOLS;
+
+    const CHAT_PROTOTYPES = [
+      "hey how are you feeling today",
+      "I am bored just wanted to talk",
+      "haha that is funny tell me more",
+      "good morning just waking up",
+    ];
 
     const neuralRouter = {
       pipe: null,
@@ -788,7 +882,7 @@
         if (this.ready || this.loading) return;
         const enabled = (await tx("meta", "readonly", (s) => s.get("neural_router"))) !== false;
         if (!enabled) {
-          $("routerStatus").textContent = "Router: heuristics only";
+          $("routerStatus").textContent = "Basic mode";
           return;
         }
         this.loading = true;
@@ -800,7 +894,8 @@
             device: "wasm",
           });
           this.protoVecs = {};
-          for (const [intent, examples] of Object.entries(INTENT_PROTOTYPES)) {
+          const banks = [...TOOLS.map((t) => [t.id, t.prototypes]), ["chat", CHAT_PROTOTYPES]];
+          for (const [intent, examples] of banks) {
             const vecs = [];
             for (const ex of examples) {
               const out = await this.pipe(ex, { pooling: "mean", normalize: true });
@@ -808,10 +903,15 @@
             }
             this.protoVecs[intent] = vecs;
           }
+          const stillOn = (await tx("meta", "readonly", (s) => s.get("neural_router"))) !== false;
+          if (!stillOn) {
+            $("routerStatus").textContent = "Basic mode";
+            return;
+          }
           this.ready = true;
           $("routerStatus").textContent = "Ready";
           $("routerStatus").className = "badge ok";
-        } catch (err) {
+        } catch {
           $("routerStatus").textContent = "Basic mode";
         } finally {
           this.loading = false;
@@ -838,20 +938,13 @@
 
     window.PocketRouter = {
       async route(userText, allMsgs) {
-        const weatherCity = extractWeatherCity(userText);
-        const hnQuery = extractHNQuery(userText);
-        const worldNews = extractWorldNews(userText);
-        const tvQuery = extractTVQuery(userText);
-        // Only suppress wiki when the text is purely one specific tool; allow multi-tool prompts
-        const searchQuery = /\b(look\s+up|search|wikipedia|wiki|who\s+is|who\s+was|what\s+is|what\s+was|when\s+did)\b/i.test(userText)
-          ? extractLookupQuery(userText, allMsgs)
-          : "";
+        const calls = [];
+        for (const tool of TOOLS) {
+          const arg = tool.match(userText, allMsgs);
+          if (arg !== null && arg !== undefined) calls.push({ id: tool.id, arg });
+        }
         const result = {
-          weatherCity,
-          hnQuery, // null = not triggered; "" = front page; string = search query
-          worldNews,
-          tvQuery,
-          searchQuery,
+          calls,
           fact: extractDurableFact(userText),
           reminder: extractReminder(userText),
           source: "local",
@@ -867,32 +960,27 @@
             });
             if (r.ok) {
               const d = await r.json();
-              if (d?.searchQuery) result.searchQuery = String(d.searchQuery);
-              if (d?.fact) result.fact = String(d.fact);
-              result.source = "reflex";
+              let applied = false;
+              if (Array.isArray(d?.calls)) { result.calls = d.calls; applied = true; }
+              else if (d?.searchQuery) { result.calls.push({ id: "wiki_search", arg: String(d.searchQuery) }); applied = true; }
+              if (d?.fact) { result.fact = String(d.fact); applied = true; }
+              if (applied) result.source = "reflex";
             }
           } catch {
             // Silent fallback when offline/unreachable
           }
         }
-        // Layer 3: neural decision model fills in fuzzy natural intents when regex didn't fire
-        const anyTool = result.weatherCity || result.hnQuery !== null || result.worldNews || result.tvQuery || result.searchQuery || result.reminder;
-        if (!anyTool && neuralRouter.ready) {
+        // Dedupe calls by tool id
+        const seen = new Set();
+        result.calls = result.calls.filter((c) => c?.id && !seen.has(c.id) && TOOL_MAP[c.id] && seen.add(c.id));
+        if (!result.calls.length && !result.reminder && neuralRouter.ready) {
           const decision = await neuralRouter.classify(userText);
           if (decision && decision.score >= 0.42 && decision.intent !== "chat") {
-            result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
-            if (decision.intent === "weather") {
-              result.weatherCity = "__DEFAULT__";
-            } else if (decision.intent === "hacker_news") {
-              result.hnQuery = "";
-            } else if (decision.intent === "world_news") {
-              result.worldNews = true;
-            } else if (decision.intent === "tv_show") {
-              const kw = tokenize(userText).filter((t) => !/^(been|bingeing|watching|great|good|show|shows|series|lately|seen|watch|recommend|drama)$/.test(t));
-              result.tvQuery = kw.length ? kw.slice(0, 3).join(" ") : "Severance";
-            } else if (decision.intent === "wiki_search") {
-              const kw = tokenize(userText);
-              if (kw.length) result.searchQuery = kw.slice(0, 4).join(" ");
+            const tool = TOOL_MAP[decision.intent];
+            const arg = tool?.neuralQuery?.(userText);
+            if (tool && arg !== null && arg !== undefined) {
+              result.calls.push({ id: tool.id, arg });
+              result.source = `neural:${decision.intent}(${decision.score.toFixed(2)})`;
             }
           }
         }
@@ -1073,7 +1161,7 @@
       }
       if (Array.isArray(sources)) {
         for (const s of sources) {
-          if (!s?.url) continue;
+          if (!s?.url || !/^https?:\/\//i.test(s.url)) continue;
           const a = document.createElement("a");
           a.href = s.url;
           a.target = "_blank";
@@ -1357,94 +1445,26 @@
       }
 
       try {
-        // Fire all matched tools concurrently in parallel (Promise.allSettled)
-        const toolJobs = [];
-        const activeLabels = [];
-
-        if (routed.weatherCity) {
-          const savedCoords = await Store.getCoords();
-          const city = routed.weatherCity === "__DEFAULT__"
-            ? (savedCoords && typeof savedCoords.lat === "number" ? "__GPS__" : await Store.getCity())
-            : routed.weatherCity;
-          if (city) {
-            activeLabels.push("sky");
-            toolJobs.push(
-              weatherLookup(city)
-                .then((w) => w ? {
-                  meta: city === "__GPS__" ? "Weather · Nearby" : `Weather · ${city}`,
-                  sources: [{ title: w.title, url: w.url }],
-                  ctx: `<weather-data>\n${w.snippet}\n</weather-data>`,
-                } : null)
-                .catch((we) => ({ err: `Weather err: ${we.message}` }))
-            );
-          }
-        }
-
-        if (routed.hnQuery !== null) {
-          activeLabels.push("news");
-          toolJobs.push(
-            hnSearch(routed.hnQuery, 3)
-              .then((hits) => hits.length ? {
-                meta: `HN${routed.hnQuery ? ` · "${routed.hnQuery}"` : ""}`,
-                sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-                ctx: `<hn-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</hn-results>`,
-              } : null)
-              .catch((he) => ({ err: `HN err: ${he.message}` }))
+        // Fire all routed tools concurrently in parallel via the TOOLS registry
+        const activeCalls = routed.calls.filter((c) => {
+          const tool = TOOL_MAP[c.id];
+          return tool && (!tool.requiresSearchToggle || searchToggle.checked);
+        });
+        if (activeCalls.length) {
+          const labels = activeCalls.map((c) => TOOL_MAP[c.id].label);
+          bubble.textContent = labels.length > 1 ? `Checking ${labels.join(" + ")}…` : `Checking ${labels[0]}…`;
+          const settled = await Promise.allSettled(
+            activeCalls.map((c) => TOOL_MAP[c.id].run(c.arg, routed.source))
           );
-        }
-
-        if (routed.worldNews) {
-          activeLabels.push("headlines");
-          toolJobs.push(
-            worldNewsSearch(4)
-              .then((hits) => hits.length ? {
-                meta: "BBC World",
-                sources: hits.map((h) => ({ title: h.title.slice(0, 48), url: h.url })),
-                ctx: `<world-news>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</world-news>`,
-              } : null)
-              .catch((ne) => ({ err: `News err: ${ne.message}` }))
-          );
-        }
-
-        if (routed.tvQuery) {
-          activeLabels.push("show");
-          toolJobs.push(
-            tvSearch(routed.tvQuery, 3)
-              .then((hits) => hits.length ? {
-                meta: `TVMaze · "${routed.tvQuery}"`,
-                sources: hits.map((h) => ({ title: h.title, url: h.url })),
-                ctx: `<tv-results>\n${hits.map((h) => `- ${h.snippet} (${h.url})`).join("\n")}\n</tv-results>`,
-              } : null)
-              .catch((te) => ({ err: `TV err: ${te.message}` }))
-          );
-        }
-
-        if (searchToggle.checked && routed.searchQuery) {
-          const preQ = routed.searchQuery;
-          activeLabels.push("wiki");
-          toolJobs.push(
-            wikiSearch(preQ, 3)
-              .then((hits) => hits.length ? {
-                meta: `${routed.source === "reflex" ? "Reflex · " : ""}Wikipedia · "${preQ}"`,
-                sources: hits.map((h) => ({ title: h.title, url: h.url })),
-                ctx: `<search-results query="${preQ}">\n${hits.map((h) => `- ${h.title}: ${h.snippet} (${h.url})`).join("\n")}\n</search-results>`,
-              } : null)
-              .catch((se) => ({ err: `search err: ${se.message}` }))
-          );
-        }
-
-        if (toolJobs.length) {
-          bubble.textContent = toolJobs.length > 1
-            ? `Checking ${activeLabels.join(" + ")}…`
-            : activeLabels[0] === "sky" ? "Checking the sky…"
-            : activeLabels[0] === "news" ? "Peeking at tech news…"
-            : "Looking that up…";
-          const settled = await Promise.allSettled(toolJobs);
           const ctxBlocks = [];
-          for (const s of settled) {
-            const val = s.status === "fulfilled" ? s.value : null;
+          for (let i = 0; i < settled.length; i++) {
+            const s = settled[i];
+            if (s.status === "rejected") {
+              metaNotes.push(`${activeCalls[i].id} err: ${s.reason?.message || s.reason}`);
+              continue;
+            }
+            const val = s.value;
             if (!val) continue;
-            if (val.err) { metaNotes.push(val.err); continue; }
             metaNotes.push(val.meta);
             searchSources.push(...val.sources);
             ctxBlocks.push(val.ctx);
