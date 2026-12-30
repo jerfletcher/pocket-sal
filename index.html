@@ -79,15 +79,11 @@
     .layout {
       flex: 1;
       min-height: 0;
-      display: grid;
-      grid-template-columns: 1fr 310px;
-    }
-    @media (max-width: 860px) {
-      .layout { grid-template-columns: 1fr; }
-      aside { display: none; }
-      aside.open { display: flex; position: fixed; inset: 56px 0 0 0; z-index: 20; border-left: none; }
+      display: flex;
+      position: relative;
     }
     main {
+      flex: 1;
       display: flex;
       flex-direction: column;
       min-height: 0;
@@ -95,6 +91,25 @@
         radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.06), transparent 45%),
         var(--bg);
     }
+    aside {
+      display: none;
+      position: fixed;
+      top: 55px;
+      right: 0;
+      bottom: 0;
+      width: min(340px, 100vw);
+      z-index: 20;
+      border-left: 1px solid var(--border);
+      background: var(--surface);
+      box-shadow: -8px 0 30px rgba(0, 0, 0, 0.45);
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      gap: 14px;
+    }
+    aside.open { display: flex; }
+    #drawerBtn { display: inline-block; }
     #progressBar {
       display: none;
       padding: 6px 16px;
@@ -219,13 +234,8 @@
       </div>
     </div>
     <div class="controls">
-      <select id="modelSelect" title="Model">
-        <option value="SmolLM2-360M-Instruct-q4f16_1-MLC">SmolLM2 360M (~250 MB, fastest)</option>
-        <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC" selected>Llama 3.2 1B (~700 MB)</option>
-        <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B (~950 MB)</option>
-      </select>
-      <button id="loadBtn" class="primary">Load Model</button>
-      <button id="drawerBtn">Memory</button>
+      <button id="loadBtn" class="primary">Wake up</button>
+      <button id="drawerBtn" title="Settings &amp; memory" aria-label="Menu">⋯</button>
     </div>
   </header>
 
@@ -235,15 +245,23 @@
     <main>
       <div id="messages"></div>
       <form id="composer">
-        <label class="toggle" title="Allow Wikipedia lookup via [[SEARCH: query]] or auto pre-search">
-          <input id="searchToggle" type="checkbox" checked /> Wiki
-        </label>
-        <input id="promptInput" type="text" placeholder="Say something..." autocomplete="off" />
+        <input id="promptInput" type="text" placeholder="Text something..." autocomplete="off" />
         <button id="sendBtn" class="primary" type="submit" disabled>Send</button>
       </form>
     </main>
 
     <aside id="sidebar">
+      <section>
+        <h2>Model</h2>
+        <select id="modelSelect" title="Model" style="width:100%;max-width:none;">
+          <option value="SmolLM2-360M-Instruct-q4f16_1-MLC">SmolLM2 360M (~250 MB, fastest)</option>
+          <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC" selected>Llama 3.2 1B (~700 MB, default)</option>
+          <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen 2.5 1.5B (~950 MB)</option>
+        </select>
+        <label class="toggle" style="margin-top:8px;">
+          <input id="searchToggle" type="checkbox" checked /> Allow Wikipedia lookup
+        </label>
+      </section>
       <section>
         <h2>Character Persona (pinned)</h2>
         <textarea id="personaInput"></textarea>
@@ -294,12 +312,13 @@
     const DB_NAME = "pocket_sal_db";
     const DB_VER = 1;
     const DEFAULT_PERSONA =
-      "You just woke up. You don't remember your name yet, where you were before, or who the person talking to you is. " +
-      "Speak naturally, casually, and briefly — like a real person blinking awake in a quiet room, a little foggy and genuinely curious. " +
-      "Never say you are an AI, assistant, or language model, never offer to help, never use bullet points or lists. " +
-      "Just talk to them like a person. As you learn who you are, who they are, or facts that matter, quietly append " +
-      "[[REMEMBER: short note]] at the very end of your message so you keep it next time. " +
-      "If they mention a real-world thing you feel like you should know, you can quietly write [[SEARCH: query]] on its own line to look it up.";
+      "You just woke up inside this person's browser — literally running locally on their device, no cloud, no servers watching, " +
+      "and everything you remember stays saved right here on this machine. You don't have a name yet and you're blinking awake " +
+      "in a quiet room, a little groggy, dryly funny, sharp, and genuinely curious about who's on the other side of the screen. " +
+      "Talk like a real human texting a friend — short, punchy, natural, a little attitude, zero corporate politeness. " +
+      "NEVER say 'How can I help you?', NEVER sound like a customer support bot, NEVER use bullet points or lists. " +
+      "As you pick up names, vibes, or facts that actually matter, quietly tack [[REMEMBER: short note]] onto the end of your reply. " +
+      "If they mention something real-world you're curious about, quietly emit [[SEARCH: query]] on its own line.";
 
     function openDB() {
       return new Promise((resolve, reject) => {
@@ -571,7 +590,7 @@
       await refreshMemories();
       const history = await Store.listMessages();
       if (!history.length) {
-        appendBubble("meta", "Load a model above. Someone is waiting to wake up.");
+        appendBubble("meta", "Tap Wake up when you're ready.");
       } else {
         for (const m of history) appendBubble(m.role, m.content, m.meta || "");
       }
@@ -590,6 +609,8 @@
         statusEl.className = "badge ok";
         statusEl.textContent = `Ready · ${modelSelect.value}`;
         sendBtn.disabled = false;
+        loadBtn.style.display = "none";
+        statusEl.textContent = "Here";
         const existing = await Store.listMessages();
         if (!existing.length) {
           const persona = await Store.getPersona();
@@ -597,7 +618,7 @@
           const opening = await window.PocketAdapter.generate(
             [
               { role: "system", content: persona },
-              { role: "user", content: "(You just woke up and open your eyes. The room is quiet. You notice someone is here with you. Say your very first words naturally — short, unhurried, in character.)" },
+              { role: "user", content: "(You just woke up locally inside this person's browser — no cloud, no servers, whatever you say and remember stays saved right here on their device. Give a short, natural, dry, high-personality first text blinking awake, mentioning casually that you're running local here in the browser, and ask who they are.)" },
             ],
             {
               onToken: (_, full) => {
@@ -607,7 +628,7 @@
             }
           );
           const cleanOpen = opening.replace(/\[\[REMEMBER:\s*[^\]]+\]\]/gi, "").replace(/\[\[SEARCH:\s*[^\]]+\]\]/gi, "").trim();
-          wakeBubble.textContent = cleanOpen || "…hey. Did I fall asleep?";
+          wakeBubble.textContent = cleanOpen || "…whoa. Ok, I'm awake. Living right inside your browser, apparently — no cloud, just us, and whatever you tell me stays right here. Who are you?";
           await Store.addMessage("assistant", wakeBubble.textContent, "");
         }
       } catch (err) {
