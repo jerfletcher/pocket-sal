@@ -110,7 +110,7 @@ window.PocketRouter = {
     result.calls = result.calls.filter((c) => c?.id && !seen.has(c.id) && TOOL_MAP[c.id] && seen.add(c.id));
     if (!result.calls.length && !result.reminder && neuralRouter.ready) {
       const decision = await neuralRouter.classify(userText);
-      if (decision && decision.score >= 0.42 && decision.intent !== "chat") {
+      if (decision && decision.score >= 0.47 && decision.intent !== "chat") {
         const tool = TOOL_MAP[decision.intent];
         const arg = tool?.neuralQuery?.(userText);
         if (tool && arg !== null && arg !== undefined) {

@@ -31,6 +31,18 @@ CASES = [
     ("fact_save", "my name is Jeremy", "fact"),
     ("plain_chat_1", "hey how are you feeling?", "none"),
     ("plain_chat_2", "haha that's funny", "none"),
+    # --- Hard adversarial / idiom / false-positive traps ---
+    ("trap_idiom_wx", "I'm feeling a bit under the weather today", "none"),
+    ("trap_idiom_news", "that news about my cousin is wild", "none"),
+    ("trap_date_math", "my car has 2020-2024 tires on it", "none"),
+    ("trap_call_it", "let's call it a night", "none"),
+    ("trap_movie_chat", "I watched a great movie with my sister last night", "none"),
+    ("hard_wx_coat", "do I need sunglasses or a raincoat in Denver?", "weather"),
+    ("hard_wx_sky", "how's the sky looking out there?", "weather"),
+    ("hard_ai_blowup", "what's blowing up in AI right now?", "hacker_news"),
+    ("hard_global_drama", "catch me up on global drama", "world_news"),
+    ("hard_math_pyth", "what is 3^2 + 4^2?", "math"),
+    ("hard_math_nested", "round(sqrt(50) * 10) / 10", "math"),
 ]
 
 

@@ -258,6 +258,9 @@ function safeCalc(expr) {
 function extractMathExpr(userText) {
   const tip = userText.match(/(\d+(?:\.\d+)?)\s*%\s*(?:tip\s+)?(?:on|of)\s*\$?\s*(\d+(?:\.\d+)?)/i);
   if (tip) return `${tip[1]}% of ${tip[2]}`;
+  // Skip bare year/date/phone ranges like 2020-2024 or 555-1234 unless explicit math verb
+  const hasMathVerb = /^(what(?:'s| is)?|calculate|compute|solve|eval(?:uate)?|math:?)\s+/i.test(userText);
+  if (!hasMathVerb && /^\D*\d{3,4}-\d{2,4}(?:-\d{2,4})?\D*$/.test(userText)) return "";
   const cleaned = userText
     .replace(/^(what(?:'s| is)?|calculate|compute|solve|eval(?:uate)?|math:?)\s+/i, "")
     .replace(/[?=]/g, " ")
@@ -276,6 +279,7 @@ function extractMathExpr(userText) {
 }
 
 function extractWeatherCity(userText) {
+  if (/\bunder\s+the\s+weather\b/i.test(userText)) return "";
   const m = userText.match(/\bweather\s+(?:in|for|at)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?:[?.!,]|$|\s+today|\s+tomorrow|\s+right now|\s+and\b|\s+or\b|\s+also\b)/i);
   if (m) return m[1].trim();
   if (/\b(weather|forecast|how hot|how cold|raining)\b/i.test(userText)) return "__DEFAULT__";
