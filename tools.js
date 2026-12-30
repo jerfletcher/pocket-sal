@@ -1,9 +1,10 @@
+import { CONFIG } from "./config.js";
 import { Store, tokenize } from "./store.js";
 
 // -----------------------------------------------------------------------
 // 3. Keyless Wikipedia Search (CORS *, works from static GH Pages)
 // -----------------------------------------------------------------------
-async function fetchJson(url, ms = 5000) {
+async function fetchJson(url, ms = CONFIG.fetchTimeoutMs) {
   const res = await fetch(url, { signal: AbortSignal.timeout(ms) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -117,7 +118,7 @@ async function getWeatherLine() {
   const city = await Store.getCity();
   const cacheKey = coords && typeof coords.lat === "number" ? `gps:${coords.lat.toFixed(2)},${coords.lon.toFixed(2)}` : city;
   if (!cacheKey) return "";
-  if (weatherCache.city === cacheKey && Date.now() - weatherCache.ts < 30 * 60 * 1000) {
+  if (weatherCache.city === cacheKey && Date.now() - weatherCache.ts < CONFIG.weatherCacheMs) {
     return weatherCache.text;
   }
   try {

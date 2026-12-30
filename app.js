@@ -1,3 +1,4 @@
+import { CONFIG } from "./config.js";
 import { DEFAULT_PERSONA, Store, tx, topMemories, topMessages } from "./store.js";
 import { TOOLS, TOOL_MAP, buildNowBlock, getWeatherLine, wikiSearch, safeCalc, resetWeatherCache } from "./tools.js";
 import { MODELS, MODEL_MAP, neuralRouter, webllmAdapter } from "./router.js";
@@ -12,7 +13,7 @@ async function maybeReflect(force = false) {
   const allMsgs = await Store.listMessages();
   const lastId = await Store.getLastReflectedId();
   const unreflected = allMsgs.filter((m) => (m.id || 0) > lastId);
-  if (!force && unreflected.length < 16) return 0;
+  if (!force && unreflected.length < CONFIG.reflectEvery) return 0;
   if (!unreflected.length) return 0;
 
   reflecting = true;
@@ -670,7 +671,7 @@ $("composer").onsubmit = async (e) => {
 
   const persona = await Store.getPersona();
   const allMems = await Store.listMemories();
-  const relevant = topMemories(userText, allMems, 5);
+  const relevant = topMemories(userText, allMems, CONFIG.maxMemoryItems);
   const allMsgs = await Store.listMessages();
   const prevMsg = allMsgs.length >= 2 ? allMsgs[allMsgs.length - 2] : null;
   const prevUserMsg = [...allMsgs].slice(0, -1).reverse().find((m) => m.role === "user");
@@ -678,14 +679,18 @@ $("composer").onsubmit = async (e) => {
   // System 1 PocketRouter: deterministic lookup + durable fact + reminder check
   const routed = await window.PocketRouter.route(userText, allMsgs);
   const topicSim = prevUserMsg && neuralRouter.ready ? await neuralRouter.similarity(prevUserMsg.content, userText) : 1;
-  const topicShifted = prevUserMsg && topicSim < 0.28;
+  const topicShifted = prevUserMsg && topicSim < CONFIG.topicShiftThreshold;
 
   // Keep context tight so a 1B model never drowns in stale news/topics from earlier turns
   const hasLiveTool = routed.calls.some((c) => ["weather", "hacker_news", "world_news", "tv_show", "wiki_search"].includes(c.id));
-  const rawHistory = topicShifted || hasLiveTool ? allMsgs.slice(-1) : allMsgs.slice(-4);
+  const rawHistory = topicShifted || hasLiveTool
+    ? allMsgs.slice(-CONFIG.historyNewTopic)
+    : allMsgs.slice(-CONFIG.historyOnTopic);
   const history = rawHistory.map((m) => ({
     role: m.role,
-    content: m.role === "assistant" && m.content.length > 200 ? m.content.slice(0, 200).trim() + "…" : m.content,
+    content: m.role === "assistant" && m.content.length > CONFIG.maxHistoryReplyChars
+      ? m.content.slice(0, CONFIG.maxHistoryReplyChars).trim() + "…"
+      : m.content,
   }));
 
   const nowBlock = await buildNowBlock(prevMsg?.ts);
@@ -695,7 +700,7 @@ $("composer").onsubmit = async (e) => {
 
   // On-demand local session search: pull only relevant older turns (never stale walls)
   const olderPool = allMsgs.slice(0, Math.max(0, allMsgs.length - rawHistory.length));
-  const recalled = !hasLiveTool ? topMessages(userText, olderPool, 3) : [];
+  const recalled = !hasLiveTool ? topMessages(userText, olderPool, CONFIG.maxRecallItems) : [];
   const recallBlock = recalled.length
     ? "\n\n<past-chat>\n" + recalled.map((r) => `- [${r.when}] ${r.role}: ${r.text}`).join("\n") + "\n</past-chat>"
     : "";
@@ -794,7 +799,7 @@ $("composer").onsubmit = async (e) => {
 
     // Bounded multi-step tool loop (max 2 extra steps: [[CALC: ...]] and/or [[SEARCH: ...]])
     // Lets a non-thinking 1B model verify numbers/facts step-by-step without infinite loops.
-    const MAX_STEPS = 2;
+    const MAX_STEPS = CONFIG.maxToolSteps;
     for (let step = 0; step < MAX_STEPS; step++) {
       const calcMatch = isToolEnabled("math") && reply.match(/\[\[CALC:\s*([^\]]+)\]\]/i);
       const searchMatch = isToolEnabled("wiki_search") && reply.match(/\[\[SEARCH:\s*([^\]]+)\]\]/i);

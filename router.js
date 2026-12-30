@@ -1,3 +1,4 @@
+import { CONFIG, CHAT_PROTOTYPES } from "./config.js";
 import { Store, tx } from "./store.js";
 import { TOOLS, TOOL_MAP, extractDurableFact, extractReminder } from "./tools.js";
 
@@ -34,13 +35,6 @@ const MODELS = [
 ];
 const MODEL_MAP = Object.fromEntries(MODELS.map((m) => [m.id, m]));
 
-const CHAT_PROTOTYPES = [
-  "hey how are you feeling today",
-  "I am bored just wanted to talk",
-  "haha that is funny tell me more",
-  "good morning just waking up",
-];
-
 const neuralRouter = {
   pipe: null,
   protoVecs: null,
@@ -57,7 +51,7 @@ const neuralRouter = {
     document.getElementById("routerStatus").textContent = "Warming up…";
     try {
       const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0");
-      this.pipe = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2", {
+      this.pipe = await pipeline("feature-extraction", CONFIG.routerModelId, {
         dtype: "q8",
         device: "wasm",
       });
@@ -105,7 +99,9 @@ const neuralRouter = {
       .map((s) => ({ ...s, margin: s.score - chatScore }))
       .sort((a, b) => b.score - a.score);
     const best = scores[0] || { intent: "chat", score: chatScore, margin: 0 };
-    const hits = scores.filter((s) => s.intent !== "math" && s.score >= 0.35 && s.margin >= 0.18);
+    const hits = scores.filter(
+      (s) => s.intent !== "math" && s.score >= CONFIG.toolMinScore && s.margin >= CONFIG.toolMinMargin
+    );
     // Avoid spurious wiki overlay when a dedicated live tool already matched unless wiki is clearly stronger
     const hasLive = hits.some((h) => h.intent !== "wiki_search");
     const selected = hasLive ? hits.filter((h) => h.intent !== "wiki_search") : hits;
@@ -144,7 +140,7 @@ window.PocketRouter = {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text: userText }),
-          signal: AbortSignal.timeout(1500),
+          signal: AbortSignal.timeout(CONFIG.reflexTimeoutMs),
         });
         if (r.ok) {
           const d = await r.json();
@@ -231,8 +227,8 @@ const webllmAdapter = {
     const opts = {
       messages,
       stream: true,
-      temperature: 0.7,
-      max_tokens: enableThinking ? 512 : 256,
+      temperature: CONFIG.temperature,
+      max_tokens: enableThinking ? CONFIG.maxTokensThinking : CONFIG.maxTokens,
     };
     if (supportsThinking) opts.extra_body = { enable_thinking: enableThinking };
     const chunks = await this.engine.chat.completions.create(opts);

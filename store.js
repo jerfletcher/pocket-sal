@@ -1,8 +1,10 @@
+import { CONFIG } from "./config.js";
+
 // -----------------------------------------------------------------------
 // 1. IndexedDB "sal-lite" Store (100% client-side)
 // -----------------------------------------------------------------------
-const DB_NAME = "pocket_sal_db";
-const DB_VER = 2;
+const DB_NAME = CONFIG.dbName;
+const DB_VER = CONFIG.dbVersion;
 const DEFAULT_PERSONA =
   "You are a sharp, dry-witted, grounded friend texting the user — real, direct, and concise. " +
   "Write 1 to 3 short, plain sentences in normal text. No quotation marks, no bullet lists, no robotic disclaimers. " +
@@ -30,7 +32,7 @@ function openDB() {
       if (!db) useFallbackLS = true;
       resolve(db);
     };
-    const timer = setTimeout(() => done(null), 2500);
+    const timer = setTimeout(() => done(null), CONFIG.idbTimeoutMs);
     try {
       const req = indexedDB.open(DB_NAME, DB_VER);
       req.onupgradeneeded = () => {
@@ -279,7 +281,7 @@ function topMessages(query, messages, k = 3) {
   return scored.slice(0, k).map((x) => ({
     role: x.m.role,
     when: formatWhen(x.m.ts),
-    text: (x.m.content || "").replace(/\s+/g, " ").trim().slice(0, 220),
+    text: (x.m.content || "").replace(/\s+/g, " ").trim().slice(0, CONFIG.maxRecallSnippetChars),
   }));
 }
 
