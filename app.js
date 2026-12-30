@@ -1138,9 +1138,10 @@ $("composer").onsubmit = async (e) => {
     const assistantMsgId = await Store.addMessage("assistant", cleaned || reply, metaStr, shownSources, [...activityLines], modelSelect.value, trace);
     if (assistantMsgId != null) outBubble.dataset.msgId = String(assistantMsgId);
     if (rememberMatches.length || routed.fact) refreshMemories();
-    // Run lightweight background reflection automatically every CONFIG.reflectEvery messages
-    // so casual personal facts get saved without brittle regex templates.
-    setTimeout(() => { maybeReflect(false).catch(() => {}); }, 50);
+    // Run lightweight background reflection immediately when the distilled System 0
+    // router flags a likely personal fact (hasFact >= 0.55), or every CONFIG.reflectEvery messages.
+    const forceReflect = Boolean(routed.hasFact >= 0.55);
+    setTimeout(() => { maybeReflect(forceReflect).catch(() => {}); }, 50);
   } catch (err) {
     ensureBubble().textContent = `Error: ${err.message}`;
   } finally {
